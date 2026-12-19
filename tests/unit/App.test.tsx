@@ -121,6 +121,46 @@ describe('overlay workspace', () => {
     vi.useRealTimers()
   })
 
+  it('automatically answers detected speech using the default microphone', async () => {
+    useCopilotStore.setState({ autoAnswer: useCopilotStore.getInitialState().autoAnswer })
+    render(<App />)
+    expect(screen.getByRole('button', { name: 'Auto-Q' }).hasAttribute('disabled')).toBe(false)
+    expect(screen.getByRole('button', { name: 'Auto-Q' }).getAttribute('aria-pressed')).toBe('true')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Start audio' }))
+    })
+    expect(audioMocks.start).toHaveBeenCalledWith('microphone')
+    vi.useFakeTimers()
+    act(() => {
+      transcript({ sessionId: startTranscription.mock.calls[0][0], type: 'status', status: 'connected' })
+      transcript({
+        sessionId: startTranscription.mock.calls[0][0],
+        type: 'transcript',
+        text: 'What is caching?',
+        isFinal: true,
+      })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1300)
+    })
+    expect(startTextStream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ question: 'What is caching?' }))
+  })
+
+  it('disables automatic answers for combined audio and permits enabling them again for microphone', async () => {
+    useCopilotStore.setState({ autoAnswer: true })
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Meeting Notes' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Live Q&A' }))
+    fireEvent.change(screen.getByLabelText('Audio source'), { target: { value: 'combined' } })
+    const autoAnswer = screen.getByRole('checkbox', { name: /Auto-answer detected/ }) as HTMLInputElement
+    expect(autoAnswer.disabled).toBe(true)
+    expect(autoAnswer.checked).toBe(false)
+    fireEvent.change(screen.getByLabelText('Audio source'), { target: { value: 'microphone' } })
+    expect(autoAnswer.disabled).toBe(false)
+    fireEvent.click(autoAnswer)
+    expect(autoAnswer.checked).toBe(true)
+  })
+
   it('switches context and preserves original and shortened answers across rewrites', async () => {
     render(<App />)
     await screen.findByRole('option', { name: 'Backend' })
@@ -194,6 +234,7 @@ describe('overlay workspace', () => {
     await screen.findByRole('option', { name: 'Backend' })
     fireEvent.click(screen.getByRole('button', { name: 'Meeting Notes' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Live Q&A' }))
+    fireEvent.change(screen.getByLabelText('Audio source'), { target: { value: 'system' } })
     vi.useFakeTimers()
     fireEvent.click(screen.getByRole('checkbox', { name: /Auto-answer/ }))
     await act(async () => {
@@ -229,6 +270,7 @@ describe('overlay workspace', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Meeting Notes' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Live Q&A' }))
+    fireEvent.change(screen.getByLabelText('Audio source'), { target: { value: 'system' } })
     fireEvent.click(screen.getByRole('checkbox', { name: /Auto-answer detected/ }))
     vi.useFakeTimers()
     await act(async () => {
@@ -269,6 +311,7 @@ describe('overlay workspace', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Meeting Notes' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Live Q&A' }))
+    fireEvent.change(screen.getByLabelText('Audio source'), { target: { value: 'system' } })
     fireEvent.click(screen.getByRole('checkbox', { name: /Auto-answer detected/ }))
     fireEvent.click(screen.getByRole('checkbox', { name: /Faster auto-answer/ }))
     vi.useFakeTimers()
@@ -396,6 +439,7 @@ describe('overlay workspace', () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Meeting Notes' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Live Q&A' }))
+    fireEvent.change(screen.getByLabelText('Audio source'), { target: { value: 'system' } })
     fireEvent.click(screen.getByRole('checkbox', { name: /Auto-answer detected/ }))
     vi.useFakeTimers()
     await act(async () => {

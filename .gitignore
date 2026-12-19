@@ -1,3 +1,5 @@
 ﻿node_modules/
 .env
 *.log
+/out/
+out/renderer/assets/index-9UeEXU5m.css
