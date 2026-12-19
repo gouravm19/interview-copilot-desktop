@@ -55,10 +55,12 @@ function App() {
   const [latency, setLatency] = useState<Partial<LatencyTelemetry>>({})
   const [answerLocked, setAnswerLocked] = useState(false)
   const [autoLock, setAutoLock] = useState(true)
-  const [pendingQuestion, setPendingQuestion] = useState('')
+  const [pendingQuestions, setPendingQuestions] = useState<string[]>([])
+  const pendingQuestion = pendingQuestions[0] ?? ''
   const [historyIndex, setHistoryIndex] = useState(-1)
   const history = useCopilotStore((state) => state.answerHistory)
   const audioPaused = useCopilotStore((state) => state.audioPaused)
+  const autoAnswer = useCopilotStore((state) => state.autoAnswer)
   const requestId = useRef<string | null>(null)
   const targetRef = useRef<StreamTarget>('original')
   const firstChunk = useRef(false)
@@ -67,6 +69,8 @@ function App() {
   const pendingRequest = useRef<{ question: string; screenshot: boolean; mode: AnswerMode; tier: ModelTier } | null>(
     null,
   )
+  const contextTurns = useRef<Array<{ question: string; answer: string }>>([])
+  const screenshotContext = useRef(false)
   const previousAnswer = useRef<{
     original: string
     short: string
@@ -78,6 +82,7 @@ function App() {
   const autoLockRef = useRef(autoLock)
   autoLockRef.current = autoLock
   const lastQuestion = useRef('')
+  const lastAutoQuestion = useRef<string | null>(null)
   const lastWasScreenshot = useRef(false)
   const lastScreenshotId = useRef<string | null>(null)
   const hotkeyHandler = useRef<(event: HotkeyEvent) => void>(() => {})
@@ -97,9 +102,10 @@ function App() {
   }
 
   const stt = useDeepgramStream((value) => {
+    lastAutoQuestion.current = value
     setQuestion(value)
-    if (answerLocked || streaming || audioSource === 'combined') {
-      setPendingQuestion(value)
+    if (requestId.current || streaming || audioSource === 'combined') {
+      setPendingQuestions((questions) => [...questions, value])
       return
     }
     void startRequest(false, value)
@@ -185,6 +191,15 @@ function App() {
           ttftMs: event.metrics?.ttftMs,
           timestamp: new Date().toISOString(),
         })
+        const turn = { question: completedQuestion.slice(0, 2000), answer: streamText.current.slice(0, 12000) }
+        if (screenshot) {
+          contextTurns.current = [turn]
+          screenshotContext.current = true
+        } else if (screenshotContext.current && contextTurns.current.length) {
+          contextTurns.current = [contextTurns.current[0], ...[...contextTurns.current.slice(1), turn].slice(-3)]
+        } else {
+          contextTurns.current = [...contextTurns.current, turn].slice(-4)
+        }
         setHistoryIndex(useCopilotStore.getState().answerHistory.length - 1)
         currentHistoryId.current = event.requestId
         if (autoLockRef.current) setAnswerLocked(true)
@@ -226,6 +241,12 @@ function App() {
       removeHotkey()
     }
   }, [])
+
+  useEffect(() => {
+    if (!pendingQuestion || streaming || requestId.current || audioSource === 'combined') return
+    if (!autoAnswer) return
+    void startRequest(false, pendingQuestion)
+  }, [pendingQuestion, streaming, audioSource, autoAnswer])
 
   async function startOperation(target: StreamTarget, operation: (id: string) => Promise<void>) {
     let id: string
@@ -301,7 +322,7 @@ function App() {
       mode,
       tier: selectedTier,
     }
-    setPendingQuestion('')
+    if (!screenshot) setPendingQuestions((questions) => (questions[0] === text ? questions.slice(1) : questions))
     setTab('live')
     await startOperation('original', (id) => {
       if (!screenshot) {
@@ -312,6 +333,7 @@ function App() {
           mode,
           ultraFast: selectedTier === 'fast',
           tier: selectedTier,
+          ...(contextTurns.current.length ? { contextTurns: [...contextTurns.current] } : {}),
         })
       }
       if (capture?.kind !== 'previous') lastScreenshotId.current = id
@@ -355,6 +377,52 @@ function App() {
       return
     }
     run(() => action(api))
+  }
+  function clearTranscript() {
+    stt.clearTranscript()
+    setPendingQuestions([])
+    const autoQuestion = lastAutoQuestion.current
+    lastAutoQuestion.current = null
+    if (autoQuestion !== null) setQuestion((current) => (current === autoQuestion ? '' : current))
+  }
+  function clearAnswer() {
+    const aborting = requestId.current !== null && targetRef.current !== 'summary'
+    if (aborting) requestId.current = null
+    pendingRequest.current = null
+    previousAnswer.current = null
+    currentHistoryId.current = null
+    lastQuestion.current = ''
+    lastWasScreenshot.current = false
+    lastScreenshotId.current = null
+    setOriginal('')
+    setShort('')
+    setExample('')
+    setShowShort(false)
+    setHistoryIndex(history.length)
+    setAnswerLocked(false)
+    setLatency({})
+    setResponseStatus('Waiting')
+    setNotice('Answer cleared. History and conversation context are unchanged.')
+    if (aborting) {
+      const api = window.copilotAPI
+      if (!api) {
+        setStreaming(false)
+        setNotice('Answer cleared, but the AI request could not be cancelled.')
+        return
+      }
+      void api
+        .abortStream()
+        .catch((error: unknown) =>
+          setNotice(
+            error instanceof Error
+              ? `Unable to cancel the AI request: ${error.message}`
+              : 'Unable to cancel the AI request.',
+          ),
+        )
+        .finally(() => {
+          if (requestId.current === null) setStreaming(false)
+        })
+    }
   }
   function changeProfile(command: ProfileCommand) {
     desktopAction(async (api) => {
@@ -438,7 +506,9 @@ function App() {
         onStartAudio={() => audio.start(audioSource)}
         onStopAudio={() => run(audio.stop)}
         onPauseAudio={audio.setPaused}
+        onClearTranscript={clearTranscript}
         onAsk={(value) => {
+          lastAutoQuestion.current = null
           setQuestion(value)
           void startRequest(false, value)
         }}
@@ -505,7 +575,10 @@ function App() {
               <>
                 <LiveTranscriptBar
                   question={question}
-                  onQuestion={setQuestion}
+                  onQuestion={(value) => {
+                    lastAutoQuestion.current = null
+                    setQuestion(value)
+                  }}
                   onSubmit={() => void startRequest(false, question)}
                   audioActive={audio.active}
                   audioPending={audio.pending}
@@ -516,7 +589,7 @@ function App() {
                   }}
                   onStartAudio={() => audio.start(audioSource)}
                   onStopAudio={() => run(audio.stop)}
-                  onClearTranscript={stt.clearTranscript}
+                  onClearTranscript={clearTranscript}
                 />
                 <div className="mode-header">
                   <span>ANSWER STYLE</span>
@@ -612,19 +685,39 @@ function App() {
           )}
           {pendingQuestion && (
             <div role="status" className="notice">
-              <span>New question detected: {pendingQuestion}</span>
+              <span>
+                New question detected: {pendingQuestion}
+                {pendingQuestions.length > 1 ? ` (${pendingQuestions.length} queued)` : ''}
+              </span>
               <button onClick={() => void startRequest(false, pendingQuestion)}>Answer This</button>
             </div>
           )}
           <div className="expanded-title">
             <strong>{lastQuestion.current || 'Answer'}</strong>
+            <button disabled={!original && !short && !example && !liveStreaming} onClick={clearAnswer}>
+              Clear answer
+            </button>
+            <button
+              disabled={streaming || contextTurns.current.length === 0}
+              onClick={() => {
+                contextTurns.current = []
+                screenshotContext.current = false
+                setNotice('Conversation context cleared for future questions.')
+              }}
+            >
+              Clear context
+            </button>
             <button disabled={!audio.active} onClick={() => audio.setPaused(!audioPaused)}>
               {audioPaused ? 'Resume listening' : 'Pause listening'}
             </button>
-            <button aria-pressed={answerLocked} onClick={() => setAnswerLocked(!answerLocked)}>
+            <button
+              aria-pressed={answerLocked}
+              title="Automatic follow-ups replace the answer after new text arrives, even when locked."
+              onClick={() => setAnswerLocked(!answerLocked)}
+            >
               {answerLocked ? 'Unlock Answer' : 'Lock Answer'}
             </button>
-            <label>
+            <label title="Automatic follow-ups still start after the current response finishes.">
               <input type="checkbox" checked={autoLock} onChange={(event) => setAutoLock(event.target.checked)} />{' '}
               Auto-lock
             </label>
@@ -648,7 +741,7 @@ function App() {
               Prev
             </button>
             <span>
-              {historyIndex >= 0 ? historyIndex + 1 : 0}/{history.length}
+              {historyIndex >= 0 && historyIndex < history.length ? historyIndex + 1 : 0}/{history.length}
             </span>
             <button
               disabled={streaming || historyIndex < 0 || historyIndex >= history.length - 1}

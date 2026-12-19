@@ -1,4 +1,4 @@
-import { Camera, ChevronDown, ChevronUp, FileText, MessageSquare, Settings2 } from 'lucide-react'
+import { Camera, ChevronDown, ChevronUp, Eraser, FileText, MessageSquare, Settings2 } from 'lucide-react'
 import { useState } from 'react'
 import { useCopilotStore } from '../store/useCopilotStore'
 import type { AudioSource } from '../hooks/useSystemAudio'
@@ -20,6 +20,7 @@ interface Props {
   onStartAudio(): void
   onStopAudio(): void
   onPauseAudio(paused: boolean): void
+  onClearTranscript(): void
   onAsk(question: string): void
   onScreenshot(): void
   onSettings(): void
@@ -133,6 +134,13 @@ export function CompactPillBar(props: Props) {
             onClick={() => props.onPauseAudio(!paused)}
           >
             {paused ? 'Paused' : 'Pause'}
+          </button>
+          <button
+            aria-label="Clear speech transcript"
+            title="Clear speech transcript and queued speech questions"
+            onClick={props.onClearTranscript}
+          >
+            <Eraser size={15} />
           </button>
           <button aria-label="Ask question" title="Ask question" onClick={() => setAsking(true)}>
             <MessageSquare size={15} />
