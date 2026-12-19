@@ -48,11 +48,13 @@ describe('context parsing', () => {
     expect(prompt).toContain('Situation, Task, Action, and Result')
     expect(prompt).toContain('Built a service')
     expect(prompt).toContain('Backend role')
-    expect(prompt).toContain('Do not invent')
+    expect(prompt).toContain('if unsupported, say so instead of inventing details')
+    expect(prompt).toContain('do not treat its requirements as facts about the candidate')
+    expect(prompt).toContain('General technical answers may use accurate knowledge beyond the resume')
   })
 
   it.each([
-    ['concise', '3-4 crisp'],
+    ['concise', '2-3 short'],
     ['technical', 'architecture, trade-offs, complexity'],
     ['coding', 'time and space complexity'],
   ] as const)('uses %s answer guidance', (mode, expected) => {

@@ -75,6 +75,7 @@ export interface TextStreamRequest {
   mode: AnswerMode
   ultraFast: boolean
   tier?: ModelTier
+  contextTurns?: Array<{ question: string; answer: string }>
 }
 
 export interface ScreenshotRequest {
