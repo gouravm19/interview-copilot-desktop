@@ -1,0 +1,9 @@
+node_modules/
+out/
+release/
+coverage/
+*.tsbuildinfo
+package-lock.json
+.env
+.env.*
+!.env.example
