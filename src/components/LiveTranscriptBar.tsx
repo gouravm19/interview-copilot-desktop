@@ -47,7 +47,7 @@ export function LiveTranscriptBar(props: Props) {
             }
           >
             <option value="system">Interviewer only (system audio)</option>
-            <option value="microphone">Microphone (manual ask only)</option>
+            <option value="microphone">Microphone / headset mic</option>
             <option value="combined">System + microphone (manual ask only)</option>
           </select>
         </label>
@@ -71,7 +71,7 @@ export function LiveTranscriptBar(props: Props) {
             {props.audioSource === 'combined'
               ? 'System audio and microphone: automatic answers are disabled.'
               : props.audioSource === 'microphone'
-                ? 'Microphone: speak into your microphone after starting audio.'
+                ? 'Microphone: captures your selected Windows input, not audio playing in headphones.'
                 : 'System audio: play speech through your computer. Your microphone is not captured.'}
           </span>
         )}
@@ -80,7 +80,7 @@ export function LiveTranscriptBar(props: Props) {
         <label>
           <input
             type="checkbox"
-            disabled={props.audioSource !== 'system'}
+            disabled={props.audioSource === 'combined'}
             checked={autoAnswer}
             onChange={(event) => setAutoAnswer(event.target.checked)}
           />{' '}

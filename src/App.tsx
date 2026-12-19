@@ -38,7 +38,7 @@ function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [tier, setTier] = useState<ModelTier>('smart')
   const [captureOpen, setCaptureOpen] = useState(false)
-  const [audioSource, setAudioSource] = useState<AudioSource>('system')
+  const [audioSource, setAudioSource] = useState<AudioSource>('microphone')
   const [language, setLanguage] = useState<TranscriptionLanguage>('en')
   const [tab, setTab] = useState<Tab>('live')
   const [hudState, setHudState] = useState<HudState>('pill')
@@ -98,7 +98,7 @@ function App() {
 
   const stt = useDeepgramStream((value) => {
     setQuestion(value)
-    if (answerLocked || streaming || audioSource !== 'system') {
+    if (answerLocked || streaming || audioSource === 'combined') {
       setPendingQuestion(value)
       return
     }
@@ -512,7 +512,7 @@ function App() {
                   audioSource={audioSource}
                   onAudioSource={(source) => {
                     setAudioSource(source)
-                    if (source !== 'system') useCopilotStore.getState().setAutoAnswer(false)
+                    if (source === 'combined') useCopilotStore.getState().setAutoAnswer(false)
                   }}
                   onStartAudio={() => audio.start(audioSource)}
                   onStopAudio={() => run(audio.stop)}
