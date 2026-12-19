@@ -119,7 +119,7 @@ export function CompactPillBar(props: Props) {
             <option value="deep">Deep</option>
           </select>
           <button
-            disabled={props.audioSource !== 'system'}
+            disabled={props.audioSource === 'combined'}
             aria-pressed={autoAnswer}
             title="Automatically answer detected questions and short topics"
             onClick={() => setAutoAnswer(!autoAnswer)}
