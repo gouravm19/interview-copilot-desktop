@@ -8,17 +8,27 @@ import { Copy, Sparkles } from 'lucide-react'
 function CodeBlock({ children }: ComponentProps<'pre'>) {
   const code = useRef<HTMLPreElement>(null)
   const [message, setMessage] = useState('')
-  return <div className="code-block">
-    <button className="copy-code" onClick={() => {
-      const text = code.current?.textContent
-      if (!text) return
-      void navigator.clipboard.writeText(text).then(() => setMessage('Copied')).catch((error: unknown) => {
-        console.error('Unable to copy code.', error)
-        setMessage('Copy failed')
-      })
-    }}><Copy size={12} /> {message || 'Copy code'}</button>
-    <pre ref={code}>{children}</pre>
-  </div>
+  return (
+    <div className="code-block">
+      <button
+        className="copy-code"
+        onClick={() => {
+          const text = code.current?.textContent
+          if (!text) return
+          void navigator.clipboard
+            .writeText(text)
+            .then(() => setMessage('Copied'))
+            .catch((error: unknown) => {
+              console.error('Unable to copy code.', error)
+              setMessage('Copy failed')
+            })
+        }}
+      >
+        <Copy size={12} /> {message || 'Copy code'}
+      </button>
+      <pre ref={code}>{children}</pre>
+    </div>
+  )
 }
 
 interface Props {
@@ -46,12 +56,18 @@ export function AnswerStreamPanel(props: Props) {
   }, [props.answer])
   useEffect(() => {
     const element = content.current
-    if (!element) { setExceedsFourLines(false); return }
+    if (!element) {
+      setExceedsFourLines(false)
+      return
+    }
     const measure = () => {
       const lineHeight = Number.parseFloat(getComputedStyle(element).lineHeight)
       const last = element.lastElementChild
       const margin = last ? Number.parseFloat(getComputedStyle(last).marginBottom) : 0
-      setExceedsFourLines(Number.isFinite(lineHeight) && element.getBoundingClientRect().height > lineHeight * 4 + (Number.isFinite(margin) ? margin : 0))
+      setExceedsFourLines(
+        Number.isFinite(lineHeight) &&
+          element.getBoundingClientRect().height > lineHeight * 4 + (Number.isFinite(margin) ? margin : 0),
+      )
     }
     measure()
     if (typeof ResizeObserver === 'undefined') return
@@ -59,30 +75,59 @@ export function AnswerStreamPanel(props: Props) {
     observer.observe(element)
     return () => observer.disconnect()
   }, [props.answer])
-  return <section className="answer-section">
-    <div className="section-title"><span><Sparkles size={15} /> ANSWER <small>{props.status.toUpperCase()}</small></span>
-      <div className="answer-actions">
-        <button onClick={props.onExport}>Export</button>
-        {props.streaming && <button onClick={props.onStop}>Stop</button>}
+  return (
+    <section className="answer-section">
+      <div className="section-title">
+        <span>
+          <Sparkles size={15} /> ANSWER <small>{props.status.toUpperCase()}</small>
+        </span>
+        <div className="answer-actions">
+          <button onClick={props.onExport}>Export</button>
+          {props.streaming && <button onClick={props.onStop}>Stop</button>}
+        </div>
       </div>
-    </div>
-    <div className="answer-scroll" ref={panel} aria-live="polite">
-      {props.answer ? <div ref={content} className="answer-content"><ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-        pre: CodeBlock,
-        code: ({ children, className }) => {
-          const language = /(?:^|\s)language-([^\s]+)/.exec(className ?? '')?.[1]
-          if (!language || !hljs.getLanguage(language)) return <code className={className}>{children}</code>
-          const html = hljs.highlight(String(children), { language, ignoreIllegals: true }).value
-          return <code className={`${className} hljs`} dangerouslySetInnerHTML={{ __html: html }} />
-        },
-      }}>{props.answer}</ReactMarkdown></div> :
-        <div className="answer-placeholder"><Sparkles size={26} /><strong>Your next great answer starts here.</strong><span>{props.streaming ? 'Waiting for the first token…' : 'Ask a question or capture your screen.'}</span></div>}
-    </div>
-    {props.answer && (!props.streaming || exceedsFourLines) && <div className="rewrite-toolbar">
-      <button className="rewrite-primary" onClick={props.onCondense} disabled={!props.canCondense}>⚡ Short &amp; Precise + Work Example</button>
-      <button onClick={props.onAnother} disabled={!props.canCondense}>💼 Add Another Project Example</button>
-      <button onClick={props.onDeepen} disabled={!props.canDeepen}>📐 Deepen Trade-offs</button>
-      <button onClick={props.onToggle} disabled={!props.hasShort}>{props.showShort ? 'Show Original' : 'Show Short'}</button>
-    </div>}
-  </section>
+      <div className="answer-scroll" ref={panel} aria-live="polite">
+        {props.answer ? (
+          <div ref={content} className="answer-content">
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm]}
+              components={{
+                pre: CodeBlock,
+                code: ({ children, className }) => {
+                  const language = /(?:^|\s)language-([^\s]+)/.exec(className ?? '')?.[1]
+                  if (!language || !hljs.getLanguage(language)) return <code className={className}>{children}</code>
+                  const html = hljs.highlight(String(children), { language, ignoreIllegals: true }).value
+                  return <code className={`${className} hljs`} dangerouslySetInnerHTML={{ __html: html }} />
+                },
+              }}
+            >
+              {props.answer}
+            </ReactMarkdown>
+          </div>
+        ) : (
+          <div className="answer-placeholder">
+            <Sparkles size={26} />
+            <strong>Your next great answer starts here.</strong>
+            <span>{props.streaming ? 'Waiting for the first token…' : 'Ask a question or capture your screen.'}</span>
+          </div>
+        )}
+      </div>
+      {props.answer && (!props.streaming || exceedsFourLines) && (
+        <div className="rewrite-toolbar">
+          <button className="rewrite-primary" onClick={props.onCondense} disabled={!props.canCondense}>
+            ⚡ Short &amp; Precise + Work Example
+          </button>
+          <button onClick={props.onAnother} disabled={!props.canCondense}>
+            💼 Add Another Project Example
+          </button>
+          <button onClick={props.onDeepen} disabled={!props.canDeepen}>
+            📐 Deepen Trade-offs
+          </button>
+          <button onClick={props.onToggle} disabled={!props.hasShort}>
+            {props.showShort ? 'Show Original' : 'Show Short'}
+          </button>
+        </div>
+      )}
+    </section>
+  )
 }

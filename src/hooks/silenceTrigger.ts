@@ -25,13 +25,17 @@ export function createSilenceTrigger(onQuestion: (question: string) => void, get
     let prefix = ''
     if (!current) return
     if (submittedInterim) {
-      const sameSegment = start !== undefined && submittedInterim.start !== undefined
-        ? start === submittedInterim.start
-        : current.toLowerCase().startsWith(submittedInterim.text.toLowerCase())
+      const sameSegment =
+        start !== undefined && submittedInterim.start !== undefined
+          ? start === submittedInterim.start
+          : current.toLowerCase().startsWith(submittedInterim.text.toLowerCase())
       if (sameSegment) {
         const submittedText = submittedInterim.text
         const addition = current.toLowerCase().startsWith(submittedText.toLowerCase())
-          ? current.slice(submittedText.length).replace(/^[\s.,!?;:]+/, '').trim()
+          ? current
+              .slice(submittedText.length)
+              .replace(/^[\s.,!?;:]+/, '')
+              .trim()
           : ''
         prefix = submittedInterim.prefix
         if (isFinal) submittedInterim = undefined
@@ -60,7 +64,12 @@ export function createSilenceTrigger(onQuestion: (question: string) => void, get
     clearTimeout(timer)
     timer = setTimeout(() => {
       const pendingQuestion = [finalText, interimText].filter(Boolean).join(' ').trim()
-      if (interimText) submittedInterim = { text: interimOriginal, prefix: [finalText, interimPrefix].filter(Boolean).join(' '), start: interimStart }
+      if (interimText)
+        submittedInterim = {
+          text: interimOriginal,
+          prefix: [finalText, interimPrefix].filter(Boolean).join(' '),
+          start: interimStart,
+        }
       resetPending()
       if (pendingQuestion) onQuestion(pendingQuestion)
     }, getDelayMs())

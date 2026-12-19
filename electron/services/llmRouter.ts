@@ -44,7 +44,16 @@ function firstToken<T>(promise: Promise<T>, signal: AbortSignal, timeoutMs: numb
     }, timeoutMs)
     signal.addEventListener('abort', onAbort, { once: true })
     if (signal.aborted) onAbort()
-    promise.then((value) => { cleanup(); resolve(value) }, (error: unknown) => { cleanup(); reject(error) })
+    promise.then(
+      (value) => {
+        cleanup()
+        resolve(value)
+      },
+      (error: unknown) => {
+        cleanup()
+        reject(error)
+      },
+    )
   })
 }
 
@@ -74,15 +83,22 @@ export async function routeStream(
       system: request.system,
       question: request.question,
       imageDataUrl: request.imageDataUrl,
-      model: deep ? 'gemini-4-hydrogen' : request.geminiModel,
-      fallbackModel: deep ? 'gemini-3.8-flash' : request.geminiFallbackModel,
+      deep: Boolean(request.imageDataUrl && deep),
+      model: deep && !request.imageDataUrl ? 'gemini-3.6-flash' : request.geminiModel,
+      fallbackModel: deep && !request.imageDataUrl ? 'gemini-4-hydrogen' : request.geminiFallbackModel,
       signal: controller.signal,
     })
     try {
-      const first = await firstToken(iterator.next(), request.signal, 30_000,
-        new Error(request.imageDataUrl
-          ? 'Gemini did not return a screenshot answer within 30 seconds. Please retry.'
-          : 'Gemini did not return an answer within 30 seconds. Please retry or select Fast or Smart for text questions.'))
+      const first = await firstToken(
+        iterator.next(),
+        request.signal,
+        request.imageDataUrl ? 40_000 : 30_000,
+        new Error(
+          request.imageDataUrl
+            ? 'Gemini did not return a screenshot answer within 40 seconds. Please retry.'
+            : 'Gemini did not return an answer within 30 seconds. Please retry or select Fast or Smart for text questions.',
+        ),
+      )
       const emitGemini = (chunk: GeminiChunk) => {
         if (typeof chunk === 'string') emit(chunk)
         else emit(chunk.replacement, true)
@@ -113,18 +129,31 @@ export async function routeStream(
       signal: controller.signal,
     })
     try {
-      const first = await firstToken(iterator.next(), request.signal, 2500,
-        new FirstTokenTimeout('Groq did not respond within 2.5 seconds.'))
+      const first = await firstToken(
+        iterator.next(),
+        request.signal,
+        2500,
+        new FirstTokenTimeout('Groq did not respond within 2.5 seconds.'),
+      )
       if (!first.done) emit(first.value)
       if (first.done) throw new EmptyGroqResponse('Groq returned no text.')
       for await (const text of iterator) emit(text)
     } catch (error) {
       if (request.signal.aborted) throw new DOMException('Request cancelled.', 'AbortError')
-      if (ttftMs !== null || !(error instanceof EmptyGroqResponse || error instanceof FirstTokenTimeout || error instanceof Groq.RateLimitError || error instanceof Groq.APIConnectionTimeoutError)) {
+      if (
+        ttftMs !== null ||
+        !(
+          error instanceof EmptyGroqResponse ||
+          error instanceof FirstTokenTimeout ||
+          error instanceof Groq.RateLimitError ||
+          error instanceof Groq.APIConnectionTimeoutError
+        )
+      ) {
         throw error
       }
       if (error instanceof EmptyGroqResponse) {
-        if (!request.geminiKey) throw new Error('Groq returned no text. Add a Gemini API key to enable fallback, or try again.')
+        if (!request.geminiKey)
+          throw new Error('Groq returned no text. Add a Gemini API key to enable fallback, or try again.')
         console.warn('Groq returned no text; trying Gemini fallback.')
       }
       controller.abort()

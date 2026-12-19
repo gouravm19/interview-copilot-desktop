@@ -1,4 +1,4 @@
-import { clipboard, desktopCapturer, screen } from 'electron'
+import { clipboard, desktopCapturer, nativeImage, screen } from 'electron'
 import type { CaptureWindow } from '../../src/types/ipc'
 
 export async function captureActiveDisplay(): Promise<string> {
@@ -37,5 +37,27 @@ export function captureClipboard(): string {
   if (image.isEmpty()) throw new Error('The clipboard does not contain an image.')
   const size = image.getSize()
   const scale = Math.min(1, 1920 / size.width, 1080 / size.height)
-  return scale < 1 ? image.resize({ width: Math.max(1, Math.round(size.width * scale)), height: Math.max(1, Math.round(size.height * scale)) }).toDataURL() : image.toDataURL()
+  return scale < 1
+    ? image
+        .resize({
+          width: Math.max(1, Math.round(size.width * scale)),
+          height: Math.max(1, Math.round(size.height * scale)),
+        })
+        .toDataURL()
+    : image.toDataURL()
+}
+
+export function prepareScreenshot(dataUrl: string): string {
+  const image = nativeImage.createFromDataURL(dataUrl)
+  if (image.isEmpty()) throw new Error('Unable to decode the screenshot.')
+  const size = image.getSize()
+  const resized =
+    size.width > 1280
+      ? image.resize({
+          width: 1280,
+          height: Math.max(1, Math.round((size.height * 1280) / size.width)),
+          quality: 'best',
+        })
+      : image
+  return `data:image/jpeg;base64,${resized.toJPEG(80).toString('base64')}`
 }

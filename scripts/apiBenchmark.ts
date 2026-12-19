@@ -50,12 +50,22 @@ export async function measureStream(
   let done = false
 
   function consumeEvent(event: string): void {
-    const data = event.split(/\r?\n/).filter((line) => line.startsWith('data:'))
-      .map((line) => line.slice(5).replace(/^ /, '')).join('\n')
+    const data = event
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).replace(/^ /, ''))
+      .join('\n')
     if (!data) return
-    if (data === '[DONE]') { done = true; return }
+    if (data === '[DONE]') {
+      done = true
+      return
+    }
     let payload: unknown
-    try { payload = JSON.parse(data) } catch { throw new Error('Provider returned invalid streaming data.') }
+    try {
+      payload = JSON.parse(data)
+    } catch {
+      throw new Error('Provider returned invalid streaming data.')
+    }
     if (!payload || typeof payload !== 'object') throw new Error('Provider returned invalid streaming data.')
     if ('error' in payload) throw new Error('Provider reported a streaming error.')
     const choices = 'choices' in payload ? payload.choices : undefined

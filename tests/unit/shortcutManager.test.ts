@@ -36,7 +36,12 @@ describe('hotkey configuration', () => {
 
   function manager() {
     const callbacks: Record<HotkeyAction, () => void> = {
-      answer: vi.fn(), screenshot: vi.fn(), abort: vi.fn(), visibility: vi.fn(), 'click-through': vi.fn(), condense: vi.fn(),
+      answer: vi.fn(),
+      screenshot: vi.fn(),
+      abort: vi.fn(),
+      visibility: vi.fn(),
+      'click-through': vi.fn(),
+      condense: vi.fn(),
     }
     return new ShortcutManager(callbacks)
   }

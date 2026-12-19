@@ -12,8 +12,10 @@ interface EncryptedKeys {
 }
 
 function secureStorageAvailable(): boolean {
-  return safeStorage.isEncryptionAvailable() &&
+  return (
+    safeStorage.isEncryptionAvailable() &&
     (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
+  )
 }
 
 async function readOptional(path: string): Promise<string | undefined> {
@@ -29,11 +31,14 @@ async function readVault(): Promise<EncryptedKeys> {
   const contents = await readOptional(join(app.getPath('userData'), 'provider-keys.json'))
   if (contents === undefined) return {}
   const parsed: unknown = JSON.parse(contents)
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Stored provider keys are invalid.')
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
+    throw new Error('Stored provider keys are invalid.')
   const vault = parsed as Record<string, unknown>
-  if ((vault.groq !== undefined && typeof vault.groq !== 'string') ||
-      (vault.gemini !== undefined && typeof vault.gemini !== 'string') ||
-      (vault.deepgram !== undefined && typeof vault.deepgram !== 'string')) {
+  if (
+    (vault.groq !== undefined && typeof vault.groq !== 'string') ||
+    (vault.gemini !== undefined && typeof vault.gemini !== 'string') ||
+    (vault.deepgram !== undefined && typeof vault.deepgram !== 'string')
+  ) {
     throw new Error('Stored provider keys are invalid.')
   }
   return {
@@ -46,13 +51,18 @@ async function readVault(): Promise<EncryptedKeys> {
 export async function saveProviderKeys(update: SettingsUpdate): Promise<void> {
   if (!secureStorageAvailable()) throw new Error('Secure key storage is unavailable on this system.')
   const vault = await readVault()
-  for (const [field, key] of [['groqApiKey', 'groq'], ['geminiApiKey', 'gemini'], ['deepgramApiKey', 'deepgram']] as const) {
+  for (const [field, key] of [
+    ['groqApiKey', 'groq'],
+    ['geminiApiKey', 'gemini'],
+    ['deepgramApiKey', 'deepgram'],
+  ] as const) {
     const value = update[field]
     if (value === undefined) continue
     if (value === null) {
       delete vault[key]
     } else {
-      if (typeof value !== 'string' || !value.trim() || value.length > 4096) throw new Error('API keys must be nonempty strings.')
+      if (typeof value !== 'string' || !value.trim() || value.length > 4096)
+        throw new Error('API keys must be nonempty strings.')
       vault[key] = safeStorage.encryptString(value.trim()).toString('base64')
     }
   }
@@ -73,7 +83,13 @@ export async function saveProviderKeys(update: SettingsUpdate): Promise<void> {
   }
 }
 
-export async function loadProviderKeys(): Promise<{ groqKey?: string; geminiKey?: string; deepgramKey?: string; geminiModel?: string; geminiFallbackModel?: string }> {
+export async function loadProviderKeys(): Promise<{
+  groqKey?: string
+  geminiKey?: string
+  deepgramKey?: string
+  geminiModel?: string
+  geminiFallbackModel?: string
+}> {
   const vault = await readVault()
   const envFile = join(app.isPackaged ? app.getPath('userData') : app.getAppPath(), '.env')
   const contents = await readOptional(envFile)
@@ -81,9 +97,8 @@ export async function loadProviderKeys(): Promise<{ groqKey?: string; geminiKey?
   if ((vault.groq || vault.gemini || vault.deepgram) && !secureStorageAvailable()) {
     throw new Error('Secure key storage is unavailable on this system.')
   }
-  const decrypt = (value: string | undefined) => value
-    ? safeStorage.decryptString(Buffer.from(value, 'base64'))
-    : undefined
+  const decrypt = (value: string | undefined) =>
+    value ? safeStorage.decryptString(Buffer.from(value, 'base64')) : undefined
   return {
     groqKey: decrypt(vault.groq) || process.env.GROQ_API_KEY || env.GROQ_API_KEY || undefined,
     geminiKey: decrypt(vault.gemini) || process.env.GEMINI_API_KEY || env.GEMINI_API_KEY || undefined,

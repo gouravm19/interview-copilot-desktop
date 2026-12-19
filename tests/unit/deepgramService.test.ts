@@ -14,13 +14,18 @@ class FakeSocket {
   addEventListener(type: string, listener: () => void) {
     if (type === 'close') this.closeListeners.push(listener)
   }
-  open() { this.readyState = WebSocket.OPEN; this.onopen?.() }
+  open() {
+    this.readyState = WebSocket.OPEN
+    this.onopen?.()
+  }
   close() {
     this.readyState = WebSocket.CLOSED
     this.onclose?.()
     this.closeListeners.splice(0).forEach((listener) => listener())
   }
-  message(data: object) { this.onmessage?.({ data: JSON.stringify(data) }) }
+  message(data: object) {
+    this.onmessage?.({ data: JSON.stringify(data) })
+  }
 }
 
 describe('Deepgram stream', () => {
@@ -41,9 +46,26 @@ describe('Deepgram stream', () => {
     stream.send(audio)
     expect(socket.send).toHaveBeenCalledWith(audio)
     socket.message({ type: 'Results', start: 0, is_final: false, channel: { alternatives: [{ transcript: 'hello' }] } })
-    socket.message({ type: 'Results', start: 0, is_final: true, channel: { alternatives: [{ transcript: 'hello world' }] } })
-    expect(events).toContainEqual({ sessionId: 'session', type: 'transcript', text: 'hello', isFinal: false, segmentStart: 0 })
-    expect(events).toContainEqual({ sessionId: 'session', type: 'transcript', text: 'hello world', isFinal: true, segmentStart: 0 })
+    socket.message({
+      type: 'Results',
+      start: 0,
+      is_final: true,
+      channel: { alternatives: [{ transcript: 'hello world' }] },
+    })
+    expect(events).toContainEqual({
+      sessionId: 'session',
+      type: 'transcript',
+      text: 'hello',
+      isFinal: false,
+      segmentStart: 0,
+    })
+    expect(events).toContainEqual({
+      sessionId: 'session',
+      type: 'transcript',
+      text: 'hello world',
+      isFinal: true,
+      segmentStart: 0,
+    })
     const stopping = stream.stop()
     expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'CloseStream' }))
     socket.message({ type: 'Results', is_final: true, channel: { alternatives: [{ transcript: 'last words' }] } })
@@ -57,11 +79,16 @@ describe('Deepgram stream', () => {
     vi.useFakeTimers()
     const sockets: FakeSocket[] = []
     const events: TranscriptEvent[] = []
-    const stream = new DeepgramStream('id', 'key', (event) => events.push(event), () => {
-      const socket = new FakeSocket()
-      sockets.push(socket)
-      return socket as unknown as WebSocket
-    })
+    const stream = new DeepgramStream(
+      'id',
+      'key',
+      (event) => events.push(event),
+      () => {
+        const socket = new FakeSocket()
+        sockets.push(socket)
+        return socket as unknown as WebSocket
+      },
+    )
 
     stream.start()
     sockets[0].close()

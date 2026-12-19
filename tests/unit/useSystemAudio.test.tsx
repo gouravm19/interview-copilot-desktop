@@ -2,18 +2,27 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSystemAudio } from '../../src/hooks/useSystemAudio'
+import { useCopilotStore } from '../../src/store/useCopilotStore'
 
 class FakeTrack {
   readyState = 'live'
-  stop = vi.fn(() => { this.readyState = 'ended' })
+  stop = vi.fn(() => {
+    this.readyState = 'ended'
+  })
   addEventListener = vi.fn()
 }
 
 class FakeMediaStream {
   constructor(private tracks: FakeTrack[]) {}
-  getAudioTracks() { return this.tracks.filter((track) => track === audioTrack) }
-  getVideoTracks() { return this.tracks.filter((track) => track === videoTrack) }
-  getTracks() { return this.tracks }
+  getAudioTracks() {
+    return this.tracks.filter((track) => track !== videoTrack)
+  }
+  getVideoTracks() {
+    return this.tracks.filter((track) => track === videoTrack)
+  }
+  getTracks() {
+    return this.tracks
+  }
 }
 
 class FakeRecorder {
@@ -24,7 +33,15 @@ class FakeRecorder {
   onstop: (() => void) | null = null
   onerror: (() => void) | null = null
   listeners: Array<() => void> = []
-  start = vi.fn((_timeslice: number) => { this.state = 'recording' })
+  start = vi.fn((_timeslice: number) => {
+    this.state = 'recording'
+  })
+  pause = vi.fn(() => {
+    this.state = 'paused'
+  })
+  resume = vi.fn(() => {
+    this.state = 'recording'
+  })
   stop = vi.fn(() => {
     this.state = 'inactive'
     this.onstop?.()
@@ -37,7 +54,9 @@ class FakeRecorder {
     const data = new Uint8Array(bytes).buffer
     this.ondataavailable?.({ data: { size: data.byteLength, arrayBuffer: async () => data } })
   }
-  constructor() { FakeRecorder.instances.push(this) }
+  constructor() {
+    FakeRecorder.instances.push(this)
+  }
 }
 
 let audioTrack: FakeTrack
@@ -45,6 +64,7 @@ let videoTrack: FakeTrack
 
 describe('system audio hook', () => {
   beforeEach(() => {
+    useCopilotStore.setState({ audioPaused: false })
     audioTrack = new FakeTrack()
     videoTrack = new FakeTrack()
     FakeRecorder.instances = []
@@ -75,7 +95,9 @@ describe('system audio hook', () => {
       ({ sttStatus }) => useSystemAudio({ sttStatus, startTranscription, sendAudio, stopTranscription, onNotice }),
       { initialProps: { sttStatus: 'idle' } },
     )
-    await act(async () => { result.current.start('system') })
+    await act(async () => {
+      result.current.start('system')
+    })
     await waitFor(() => expect(startTranscription).toHaveBeenCalledOnce())
     expect(videoTrack.stop).toHaveBeenCalledOnce()
     rerender({ sttStatus: 'connected' })
@@ -91,43 +113,83 @@ describe('system audio hook', () => {
       FakeRecorder.instances[0].emit([9])
       FakeRecorder.instances[1].emit([3])
     })
+
     await waitFor(() => expect(sendAudio).toHaveBeenCalledTimes(2))
     expect(new Uint8Array(sendAudio.mock.calls[1][0])).toEqual(new Uint8Array([3]))
-    await act(async () => { await result.current.stop() })
+    await act(async () => {
+      await result.current.stop()
+    })
     expect(stopTranscription).toHaveBeenCalledOnce()
     expect(audioTrack.stop).toHaveBeenCalledOnce()
     expect(onNotice).not.toHaveBeenCalled()
   })
 
+  it('pauses and resumes recording without closing the audio session', async () => {
+    const stopTranscription = vi.fn(async () => {})
+    const { result, rerender } = renderHook(
+      ({ sttStatus }) =>
+        useSystemAudio({
+          sttStatus,
+          startTranscription: vi.fn(async () => {}),
+          sendAudio: vi.fn(async () => true),
+          stopTranscription,
+          onNotice: vi.fn(),
+        }),
+      { initialProps: { sttStatus: 'idle' } },
+    )
+    await act(async () => {
+      result.current.start('system')
+    })
+    rerender({ sttStatus: 'connected' })
+    await waitFor(() => expect(FakeRecorder.instances).toHaveLength(1))
+    act(() => result.current.setPaused(true))
+    expect(FakeRecorder.instances[0].pause).toHaveBeenCalledOnce()
+    expect(useCopilotStore.getState().audioPaused).toBe(true)
+    act(() => result.current.setPaused(false))
+    expect(FakeRecorder.instances[0].resume).toHaveBeenCalledOnce()
+    expect(stopTranscription).not.toHaveBeenCalled()
+  })
+
   it('reports an audio track that ended when video was stopped', async () => {
-    videoTrack.stop.mockImplementation(() => { audioTrack.readyState = 'ended' })
+    videoTrack.stop.mockImplementation(() => {
+      audioTrack.readyState = 'ended'
+    })
     const startTranscription = vi.fn(async () => {})
     const onNotice = vi.fn()
-    const { result } = renderHook(() => useSystemAudio({
-      sttStatus: 'idle',
-      startTranscription,
-      sendAudio: vi.fn(async () => true),
-      stopTranscription: vi.fn(async () => {}),
-      onNotice,
-    }))
-    await act(async () => { result.current.start('system') })
-    await waitFor(() => expect(onNotice).toHaveBeenCalledWith('Unable to start system audio: System audio was not available.'))
+    const { result } = renderHook(() =>
+      useSystemAudio({
+        sttStatus: 'idle',
+        startTranscription,
+        sendAudio: vi.fn(async () => true),
+        stopTranscription: vi.fn(async () => {}),
+        onNotice,
+      }),
+    )
+    await act(async () => {
+      result.current.start('system')
+    })
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenCalledWith('Unable to start system audio: System audio was not available.'),
+    )
     expect(startTranscription).not.toHaveBeenCalled()
   })
 
   it('releases audio when the transcription session stops unexpectedly', async () => {
     const stopTranscription = vi.fn(async () => {})
     const { result, rerender } = renderHook(
-      ({ sttStatus }) => useSystemAudio({
-        sttStatus,
-        startTranscription: vi.fn(async () => {}),
-        sendAudio: vi.fn(async () => true),
-        stopTranscription,
-        onNotice: vi.fn(),
-      }),
+      ({ sttStatus }) =>
+        useSystemAudio({
+          sttStatus,
+          startTranscription: vi.fn(async () => {}),
+          sendAudio: vi.fn(async () => true),
+          stopTranscription,
+          onNotice: vi.fn(),
+        }),
       { initialProps: { sttStatus: 'idle' } },
     )
-    await act(async () => { result.current.start('system') })
+    await act(async () => {
+      result.current.start('system')
+    })
     rerender({ sttStatus: 'connected' })
     await waitFor(() => expect(FakeRecorder.instances).toHaveLength(1))
     rerender({ sttStatus: 'stopped' })
@@ -139,11 +201,21 @@ describe('system audio hook', () => {
     const startTranscription = vi.fn(async () => {})
     const stopTranscription = vi.fn(async () => {})
     const sendAudio = vi.fn(async () => true)
-    const { result, rerender } = renderHook(({ sttStatus }) => useSystemAudio({
-      sttStatus, startTranscription, sendAudio, stopTranscription, onNotice: vi.fn(),
-    }), { initialProps: { sttStatus: 'idle' } })
+    const { result, rerender } = renderHook(
+      ({ sttStatus }) =>
+        useSystemAudio({
+          sttStatus,
+          startTranscription,
+          sendAudio,
+          stopTranscription,
+          onNotice: vi.fn(),
+        }),
+      { initialProps: { sttStatus: 'idle' } },
+    )
     expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled()
-    await act(async () => { result.current.start('microphone') })
+    await act(async () => {
+      result.current.start('microphone')
+    })
     expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({ audio: true, video: false })
     expect(navigator.mediaDevices.getDisplayMedia).not.toHaveBeenCalled()
     expect(startTranscription).toHaveBeenCalledOnce()
@@ -151,24 +223,77 @@ describe('system audio hook', () => {
     await waitFor(() => expect(FakeRecorder.instances).toHaveLength(1))
     act(() => FakeRecorder.instances[0].emit([1, 2]))
     await waitFor(() => expect(sendAudio).toHaveBeenCalledOnce())
-    await act(async () => { await result.current.stop() })
+    await act(async () => {
+      await result.current.stop()
+    })
     expect(audioTrack.stop).toHaveBeenCalledOnce()
     expect(stopTranscription).toHaveBeenCalledOnce()
+  })
+
+  it('mixes explicitly selected system audio and microphone and releases both', async () => {
+    const micTrack = new FakeTrack()
+    const mixedTrack = new FakeTrack()
+    const connect = vi.fn()
+    const close = vi.fn(async () => {})
+    class FakeAudioContext {
+      state = 'running'
+      close = close
+      createMediaStreamDestination() {
+        return { stream: new FakeMediaStream([mixedTrack]) }
+      }
+      createMediaStreamSource() {
+        return { connect }
+      }
+    }
+    vi.stubGlobal('AudioContext', FakeAudioContext)
+    vi.mocked(navigator.mediaDevices.getUserMedia).mockResolvedValueOnce(
+      new FakeMediaStream([micTrack]) as unknown as MediaStream,
+    )
+    const startTranscription = vi.fn(async () => {})
+    const { result } = renderHook(() =>
+      useSystemAudio({
+        sttStatus: 'idle',
+        startTranscription,
+        sendAudio: vi.fn(async () => true),
+        stopTranscription: vi.fn(async () => {}),
+        onNotice: vi.fn(),
+      }),
+    )
+    await act(async () => {
+      result.current.start('combined')
+    })
+    await waitFor(() => expect(startTranscription).toHaveBeenCalledOnce())
+    expect(connect).toHaveBeenCalledTimes(2)
+    await act(async () => {
+      await result.current.stop()
+    })
+    expect(audioTrack.stop).toHaveBeenCalledOnce()
+    expect(micTrack.stop).toHaveBeenCalledOnce()
+    expect(mixedTrack.stop).toHaveBeenCalledOnce()
+    expect(close).toHaveBeenCalledOnce()
   })
 
   it('reports microphone permission denial without starting transcription', async () => {
     vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(new DOMException('Denied', 'NotAllowedError'))
     const startTranscription = vi.fn(async () => {})
     const onNotice = vi.fn()
-    const { result } = renderHook(() => useSystemAudio({
-      sttStatus: 'idle',
-      startTranscription,
-      sendAudio: vi.fn(async () => true),
-      stopTranscription: vi.fn(async () => {}),
-      onNotice,
-    }))
-    await act(async () => { result.current.start('microphone') })
-    await waitFor(() => expect(onNotice).toHaveBeenCalledWith('Access to microphone was denied. Check Windows privacy settings and try again.'))
+    const { result } = renderHook(() =>
+      useSystemAudio({
+        sttStatus: 'idle',
+        startTranscription,
+        sendAudio: vi.fn(async () => true),
+        stopTranscription: vi.fn(async () => {}),
+        onNotice,
+      }),
+    )
+    await act(async () => {
+      result.current.start('microphone')
+    })
+    await waitFor(() =>
+      expect(onNotice).toHaveBeenCalledWith(
+        'Access to microphone was denied. Check Windows privacy settings and try again.',
+      ),
+    )
     expect(startTranscription).not.toHaveBeenCalled()
   })
 })

@@ -8,15 +8,22 @@ describe('Gemini SDK stream recovery', () => {
   })
 
   it('recovers from a real SDK parser error using a non-streaming response', async () => {
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(new Response(
-        'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}\n\ndata: {"incomplete":',
-        { headers: { 'content-type': 'text/event-stream' } },
-      ))
-      .mockResolvedValueOnce(new Response(
-        JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'complete' }] }, finishReason: 'STOP' }] }),
-        { headers: { 'content-type': 'application/json' } },
-      ))
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          'data: {"candidates":[{"content":{"role":"model","parts":[{"text":"partial"}]}}]}\n\ndata: {"incomplete":',
+          { headers: { 'content-type': 'text/event-stream' } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            candidates: [{ content: { role: 'model', parts: [{ text: 'complete' }] }, finishReason: 'STOP' }],
+          }),
+          { headers: { 'content-type': 'application/json' } },
+        ),
+      )
     vi.stubGlobal('fetch', fetch)
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const chunks = []
@@ -27,7 +34,8 @@ describe('Gemini SDK stream recovery', () => {
       question: 'test',
       imageDataUrl: 'data:image/png;base64,YQ==',
       signal: new AbortController().signal,
-    })) chunks.push(chunk)
+    }))
+      chunks.push(chunk)
     expect(chunks).toEqual(['partial', { replacement: 'complete' }])
     expect(fetch).toHaveBeenCalledTimes(2)
   })

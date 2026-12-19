@@ -11,14 +11,16 @@ export interface SessionEntry {
 export function formatSession(entries: readonly SessionEntry[]): string {
   return [
     '# Interview session',
-    ...entries.map((entry, index) => [
-      `## ${index + 1}. ${entry.timestamp}`,
-      `**Mode:** ${entry.mode}`,
-      '### Question',
-      entry.question,
-      '### Answer',
-      entry.answer,
-    ].join('\n\n')),
+    ...entries.map((entry, index) =>
+      [
+        `## ${index + 1}. ${entry.timestamp}`,
+        `**Mode:** ${entry.mode}`,
+        '### Question',
+        entry.question,
+        '### Answer',
+        entry.answer,
+      ].join('\n\n'),
+    ),
     '',
   ].join('\n\n')
 }

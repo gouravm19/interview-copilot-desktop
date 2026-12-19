@@ -24,38 +24,115 @@ export function LiveTranscriptBar(props: Props) {
   const setFastAutoAnswer = useCopilotStore((state) => state.setFastAutoAnswer)
   const transcript = segments.map((segment) => segment.text).join(' ')
 
-  return <section className="hud-section">
-    <div className="section-title"><span><AudioLines size={15} /> LIVE TRANSCRIPT <small>LAST 60 SECONDS</small></span>
-      <label className="audio-source">Source
-        <select aria-label="Audio source" value={props.audioSource} disabled={props.audioActive || props.audioPending}
-          onChange={(event) => props.onAudioSource(event.target.value === 'microphone' ? 'microphone' : 'system')}>
-          <option value="system">System audio</option>
-          <option value="microphone">Microphone</option>
-        </select>
-      </label>
-      <button className={`audio-button ${props.audioActive ? 'recording' : ''}`} disabled={props.audioPending} onClick={props.audioActive ? props.onStopAudio : props.onStartAudio}>
-        {props.audioActive ? <MicOff size={13} /> : <Mic size={13} />} {props.audioPending ? 'Starting…' : props.audioActive ? 'Stop audio' : 'Start audio'}
-      </button>
-    </div>
-    <div className="transcript-box" aria-live="polite">
-      {transcript || interim ? <><span>{transcript}</span>{interim && <span className="interim"> {interim.text}</span>}</> : <span className="muted">
-        {props.audioSource === 'microphone'
-          ? 'Microphone: speak into your microphone after starting audio.'
-          : 'System audio: play speech through your computer. Your microphone is not captured.'}
-      </span>}
-    </div>
-    <div className="transcript-actions">
-      <label><input type="checkbox" checked={autoAnswer} onChange={(event) => setAutoAnswer(event.target.checked)} /> Auto-answer detected questions and short topics after {fastAutoAnswer ? '0.7' : '1.3'}s without transcript changes</label>
-      <label title="Applies on the next transcript change. Shorter pauses may submit incomplete questions.">
-        <input type="checkbox" checked={fastAutoAnswer} onChange={(event) => setFastAutoAnswer(event.target.checked)} /> Faster auto-answer (may cut questions short)
-      </label>
-      <button disabled={!transcript} onClick={() => props.onQuestion(transcript)}>Use transcript</button>
-      <button disabled={!transcript && !interim} onClick={props.onClearTranscript} title="Clear the live transcript; meeting notes are unchanged">Clear transcript</button>
-    </div>
-    <form className="question-input" onSubmit={(event) => { event.preventDefault(); props.onSubmit() }}>
-      <textarea aria-label="Interview question" rows={2} placeholder="Type a question, or use the transcript…" value={props.question} onChange={(event) => props.onQuestion(event.target.value)} />
-      <button type="button" className="clear-question" disabled={!props.question} onClick={() => props.onQuestion('')} aria-label="Clear question">Clear</button>
-      <button type="submit" className="send-btn" disabled={!props.question.trim()} aria-label="Submit question"><Send size={15} /></button>
-    </form>
-  </section>
+  return (
+    <section className="hud-section">
+      <div className="section-title">
+        <span>
+          <AudioLines size={15} /> LIVE TRANSCRIPT <small>LAST 60 SECONDS</small>
+        </span>
+        <label className="audio-source">
+          Source
+          <select
+            aria-label="Audio source"
+            value={props.audioSource}
+            disabled={props.audioActive || props.audioPending}
+            onChange={(event) =>
+              props.onAudioSource(
+                event.target.value === 'combined'
+                  ? 'combined'
+                  : event.target.value === 'microphone'
+                    ? 'microphone'
+                    : 'system',
+              )
+            }
+          >
+            <option value="system">Interviewer only (system audio)</option>
+            <option value="microphone">Microphone (manual ask only)</option>
+            <option value="combined">System + microphone (manual ask only)</option>
+          </select>
+        </label>
+        <button
+          className={`audio-button ${props.audioActive ? 'recording' : ''}`}
+          disabled={props.audioPending}
+          onClick={props.audioActive ? props.onStopAudio : props.onStartAudio}
+        >
+          {props.audioActive ? <MicOff size={13} /> : <Mic size={13} />}{' '}
+          {props.audioPending ? 'Starting…' : props.audioActive ? 'Stop audio' : 'Start audio'}
+        </button>
+      </div>
+      <div className="transcript-box" aria-live="polite">
+        {transcript || interim ? (
+          <>
+            <span>{transcript}</span>
+            {interim && <span className="interim"> {interim.text}</span>}
+          </>
+        ) : (
+          <span className="muted">
+            {props.audioSource === 'combined'
+              ? 'System audio and microphone: automatic answers are disabled.'
+              : props.audioSource === 'microphone'
+                ? 'Microphone: speak into your microphone after starting audio.'
+                : 'System audio: play speech through your computer. Your microphone is not captured.'}
+          </span>
+        )}
+      </div>
+      <div className="transcript-actions">
+        <label>
+          <input
+            type="checkbox"
+            disabled={props.audioSource !== 'system'}
+            checked={autoAnswer}
+            onChange={(event) => setAutoAnswer(event.target.checked)}
+          />{' '}
+          Auto-answer detected questions and short topics after {fastAutoAnswer ? '0.7' : '1.3'}s without transcript
+          changes
+        </label>
+        <label title="Applies on the next transcript change. Shorter pauses may submit incomplete questions.">
+          <input
+            type="checkbox"
+            checked={fastAutoAnswer}
+            onChange={(event) => setFastAutoAnswer(event.target.checked)}
+          />{' '}
+          Faster auto-answer (may cut questions short)
+        </label>
+        <button disabled={!transcript} onClick={() => props.onQuestion(transcript)}>
+          Use transcript
+        </button>
+        <button
+          disabled={!transcript && !interim}
+          onClick={props.onClearTranscript}
+          title="Clear the live transcript; meeting notes are unchanged"
+        >
+          Clear transcript
+        </button>
+      </div>
+      <form
+        className="question-input"
+        onSubmit={(event) => {
+          event.preventDefault()
+          props.onSubmit()
+        }}
+      >
+        <textarea
+          aria-label="Interview question"
+          rows={2}
+          placeholder="Type a question, or use the transcript…"
+          value={props.question}
+          onChange={(event) => props.onQuestion(event.target.value)}
+        />
+        <button
+          type="button"
+          className="clear-question"
+          disabled={!props.question}
+          onClick={() => props.onQuestion('')}
+          aria-label="Clear question"
+        >
+          Clear
+        </button>
+        <button type="submit" className="send-btn" disabled={!props.question.trim()} aria-label="Submit question">
+          <Send size={15} />
+        </button>
+      </form>
+    </section>
+  )
 }

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('@google/genai', () => ({
   ApiError: mocks.MockApiError,
+  ThinkingLevel: { MINIMAL: 'MINIMAL', LOW: 'LOW' },
   GoogleGenAI: class {
     models = { generateContentStream: mocks.generate, generateContent: mocks.generateOnce }
   },
@@ -39,15 +40,64 @@ describe('Gemini streaming', () => {
   afterEach(() => vi.useRealTimers())
 
   it('uses the fallback model before output when the primary is unavailable', async () => {
-    mocks.generate
-      .mockRejectedValueOnce(new mocks.MockApiError(404))
-      .mockResolvedValueOnce((async function* () { yield { text: 'solution' } })())
+    mocks.generate.mockRejectedValueOnce(new mocks.MockApiError(404)).mockResolvedValueOnce(
+      (async function* () {
+        yield { text: 'solution' }
+      })(),
+    )
     await expect(collect(streamGemini(request()))).resolves.toEqual(['solution'])
-    expect(mocks.generate).toHaveBeenNthCalledWith(1, expect.objectContaining({ model: 'gemini-3.8-flash' }))
-    expect(mocks.generate).toHaveBeenNthCalledWith(2, expect.objectContaining({
-      model: 'gemini-3.5-flash-lite',
-      contents: [{ inlineData: { mimeType: 'image/png', data: 'YQ==' } }, { text: 'solve' }],
-    }))
+    expect(mocks.generate).toHaveBeenNthCalledWith(1, expect.objectContaining({ model: 'gemini-3.5-flash-lite' }))
+    expect(mocks.generate).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        model: 'gemini-3.6-flash',
+        contents: [{ inlineData: { mimeType: 'image/png', data: 'YQ==' } }, { text: 'solve' }],
+      }),
+    )
+  })
+
+  it('stops immediately on a bad request and sets supported vision parameters', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      mocks.generate.mockRejectedValue(new mocks.MockApiError(400))
+      await expect(
+        collect(streamGemini({ ...request(), imageDataUrl: 'data:image/jpeg;base64,YQ==' })),
+      ).rejects.toThrow('HTTP 400')
+      expect(mocks.generate).toHaveBeenCalledOnce()
+      const call = mocks.generate.mock.calls[0][0]
+      expect(call.model).toBe('gemini-3.5-flash-lite')
+      expect(call.contents[0].inlineData.mimeType).toBe('image/jpeg')
+      expect(call.config).toMatchObject({ thinkingConfig: { thinkingLevel: 'MINIMAL' }, maxOutputTokens: 2500 })
+      expect(call.config).not.toHaveProperty('temperature')
+      expect(call.config).not.toHaveProperty('thinkingBudget')
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
+  it('tries each vision model only once in the requested order after retryable failures', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      mocks.generate.mockRejectedValue(new mocks.MockApiError(404))
+      await expect(collect(streamGemini(request()))).rejects.toThrow('HTTP 404')
+      expect(mocks.generate.mock.calls.map(([value]) => value.model)).toEqual([
+        'gemini-3.5-flash-lite',
+        'gemini-3.6-flash',
+        'gemini-3.8-flash',
+      ])
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
+  it('starts Deep screenshot analysis with the deeper model', async () => {
+    mocks.generate.mockResolvedValueOnce(
+      (async function* () {
+        yield { text: 'analysis' }
+      })(),
+    )
+    await expect(collect(streamGemini({ ...request(), deep: true }))).resolves.toEqual(['analysis'])
+    expect(mocks.generate).toHaveBeenCalledWith(expect.objectContaining({ model: 'gemini-3.6-flash' }))
   })
 
   it('switches to the screenshot fallback when the primary request stalls and rejects on abort', async () => {
@@ -59,19 +109,28 @@ describe('Gemini streaming', () => {
         .mockImplementationOnce(({ config }: { config: { abortSignal: AbortSignal } }) => {
           primarySignal = config.abortSignal
           return new Promise((_resolve, reject) => {
-            config.abortSignal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+            config.abortSignal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+              once: true,
+            })
           })
         })
-        .mockResolvedValueOnce((async function* () { yield { text: 'fallback answer' } })())
+        .mockResolvedValueOnce(
+          (async function* () {
+            yield { text: 'fallback answer' }
+          })(),
+        )
       const result = collect(streamGemini(request()))
       const assertion = expect(result).resolves.toEqual(['fallback answer'])
-      await vi.advanceTimersByTimeAsync(7999)
+      await vi.advanceTimersByTimeAsync(11999)
       expect(mocks.generate).toHaveBeenCalledOnce()
       await vi.advanceTimersByTimeAsync(1)
       await assertion
       expect(primarySignal?.aborted).toBe(true)
-      expect(mocks.generate).toHaveBeenNthCalledWith(2, expect.objectContaining({ model: 'gemini-3.5-flash-lite' }))
-      expect(warning).toHaveBeenCalledWith('Gemini screenshot model timed out before text; trying fallback.')
+      expect(mocks.generate).toHaveBeenNthCalledWith(2, expect.objectContaining({ model: 'gemini-3.6-flash' }))
+      expect(warning).toHaveBeenCalledWith(
+        'Gemini model request failed:',
+        expect.objectContaining({ errorCode: 'TIMEOUT' }),
+      )
     } finally {
       warning.mockRestore()
     }
@@ -82,11 +141,20 @@ describe('Gemini streaming', () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       mocks.generate
-        .mockResolvedValueOnce((async function* () { await new Promise(() => {}); yield { text: 'late' } })())
-        .mockResolvedValueOnce((async function* () { yield { text: 'fallback answer' } })())
+        .mockResolvedValueOnce(
+          (async function* () {
+            await new Promise(() => {})
+            yield { text: 'late' }
+          })(),
+        )
+        .mockResolvedValueOnce(
+          (async function* () {
+            yield { text: 'fallback answer' }
+          })(),
+        )
       const result = collect(streamGemini(request()))
       const assertion = expect(result).resolves.toEqual(['fallback answer'])
-      await vi.advanceTimersByTimeAsync(8000)
+      await vi.advanceTimersByTimeAsync(12000)
       await assertion
       expect(mocks.generate).toHaveBeenCalledTimes(2)
     } finally {
@@ -96,23 +164,30 @@ describe('Gemini streaming', () => {
 
   it('does not use a fallback when a waiting screenshot is cancelled', async () => {
     vi.useFakeTimers()
-    mocks.generate.mockImplementation(({ config }: { config: { abortSignal: AbortSignal } }) => new Promise((_resolve, reject) => {
-      config.abortSignal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
-    }))
+    mocks.generate.mockImplementation(
+      ({ config }: { config: { abortSignal: AbortSignal } }) =>
+        new Promise((_resolve, reject) => {
+          config.abortSignal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {
+            once: true,
+          })
+        }),
+    )
     const controller = new AbortController()
     const result = collect(streamGemini({ ...request(), signal: controller.signal }))
     const assertion = expect(result).rejects.toMatchObject({ name: 'AbortError' })
     controller.abort()
     await assertion
-    await vi.advanceTimersByTimeAsync(8000)
+    await vi.advanceTimersByTimeAsync(12000)
     expect(mocks.generate).toHaveBeenCalledOnce()
   })
 
   it('does not retry after emitting partial output', async () => {
-    mocks.generate.mockResolvedValue((async function* () {
-      yield { text: 'partial' }
-      throw new mocks.MockApiError(503)
-    })())
+    mocks.generate.mockResolvedValue(
+      (async function* () {
+        yield { text: 'partial' }
+        throw new mocks.MockApiError(503)
+      })(),
+    )
     await expect(collect(streamGemini(request()))).rejects.toThrow('HTTP 503')
     expect(mocks.generate).toHaveBeenCalledTimes(1)
   })
@@ -120,17 +195,21 @@ describe('Gemini streaming', () => {
   it('replaces partial screenshot text only after a non-streaming retry succeeds', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      mocks.generate.mockResolvedValue((async function* () {
-        yield { text: 'partial' }
-        throw new Error('Incomplete JSON segment at the end')
-      })())
+      mocks.generate.mockResolvedValue(
+        (async function* () {
+          yield { text: 'partial' }
+          throw new Error('Incomplete JSON segment at the end')
+        })(),
+      )
       mocks.generateOnce.mockResolvedValue({ text: 'complete answer', candidates: [{ finishReason: 'STOP' }] })
       await expect(collect(streamGemini(request()))).resolves.toEqual(['partial', { replacement: 'complete answer' }])
       expect(mocks.generateOnce).toHaveBeenCalledOnce()
-      expect(mocks.generateOnce).toHaveBeenCalledWith(expect.objectContaining({
-        model: 'gemini-3.8-flash',
-        contents: expect.arrayContaining([expect.objectContaining({ inlineData: expect.any(Object) })]),
-      }))
+      expect(mocks.generateOnce).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'gemini-3.5-flash-lite',
+          contents: expect.arrayContaining([expect.objectContaining({ inlineData: expect.any(Object) })]),
+        }),
+      )
     } finally {
       warning.mockRestore()
     }
@@ -139,10 +218,12 @@ describe('Gemini streaming', () => {
   it('keeps partial text and reports a failed non-streaming retry', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      mocks.generate.mockResolvedValue((async function* () {
-        yield { text: 'partial' }
-        throw new Error('Incomplete JSON segment at the end')
-      })())
+      mocks.generate.mockResolvedValue(
+        (async function* () {
+          yield { text: 'partial' }
+          throw new Error('Incomplete JSON segment at the end')
+        })(),
+      )
       mocks.generateOnce.mockRejectedValue(new Error('retry failed'))
       const iterator = streamGemini(request())
       await expect(iterator.next()).resolves.toMatchObject({ value: 'partial', done: false })
@@ -155,10 +236,12 @@ describe('Gemini streaming', () => {
   it('does not replace the partial answer with a truncated retry', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      mocks.generate.mockResolvedValue((async function* () {
-        yield { text: 'partial' }
-        throw new Error('Incomplete JSON segment at the end')
-      })())
+      mocks.generate.mockResolvedValue(
+        (async function* () {
+          yield { text: 'partial' }
+          throw new Error('Incomplete JSON segment at the end')
+        })(),
+      )
       mocks.generateOnce.mockResolvedValue({ text: 'another partial', candidates: [{ finishReason: 'MAX_TOKENS' }] })
       const iterator = streamGemini(request())
       await expect(iterator.next()).resolves.toMatchObject({ value: 'partial' })
@@ -169,21 +252,27 @@ describe('Gemini streaming', () => {
   })
 
   it('does not retry this parser error for text-only requests', async () => {
-    mocks.generate.mockResolvedValue((async function* () {
-      yield { text: 'partial' }
-      throw new Error('Incomplete JSON segment at the end')
-    })())
-    await expect(collect(streamGemini({ ...request(), imageDataUrl: undefined }))).rejects.toThrow('Incomplete JSON segment at the end')
+    mocks.generate.mockResolvedValue(
+      (async function* () {
+        yield { text: 'partial' }
+        throw new Error('Incomplete JSON segment at the end')
+      })(),
+    )
+    await expect(collect(streamGemini({ ...request(), imageDataUrl: undefined }))).rejects.toThrow(
+      'Incomplete JSON segment at the end',
+    )
     expect(mocks.generateOnce).not.toHaveBeenCalled()
   })
 
   it('cancels a pending screenshot retry without replacing the partial answer', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      mocks.generate.mockResolvedValue((async function* () {
-        yield { text: 'partial' }
-        throw new Error('Incomplete JSON segment at the end')
-      })())
+      mocks.generate.mockResolvedValue(
+        (async function* () {
+          yield { text: 'partial' }
+          throw new Error('Incomplete JSON segment at the end')
+        })(),
+      )
       mocks.generateOnce.mockImplementation(() => new Promise(() => {}))
       const controller = new AbortController()
       const iterator = streamGemini({ ...request(), signal: controller.signal })
@@ -203,17 +292,21 @@ describe('Gemini streaming', () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     let retrySignal: AbortSignal | undefined
     try {
-      mocks.generate.mockResolvedValue((async function* () {
-        yield { text: 'partial' }
-        throw new Error('Incomplete JSON segment at the end')
-      })())
+      mocks.generate.mockResolvedValue(
+        (async function* () {
+          yield { text: 'partial' }
+          throw new Error('Incomplete JSON segment at the end')
+        })(),
+      )
       mocks.generateOnce.mockImplementation(({ config }: { config: { abortSignal: AbortSignal } }) => {
         retrySignal = config.abortSignal
         return new Promise(() => {})
       })
       const iterator = streamGemini(request())
       await expect(iterator.next()).resolves.toMatchObject({ value: 'partial' })
-      const assertion = expect(iterator.next()).rejects.toThrow('Gemini screenshot retry did not finish within 30 seconds.')
+      const assertion = expect(iterator.next()).rejects.toThrow(
+        'Gemini screenshot retry did not finish within 30 seconds.',
+      )
       await vi.advanceTimersByTimeAsync(30_000)
       await assertion
       expect(retrySignal?.aborted).toBe(true)
@@ -227,8 +320,12 @@ describe('Gemini streaming', () => {
     mocks.generate
       .mockRejectedValueOnce(new mocks.MockApiError(503))
       .mockRejectedValueOnce(new mocks.MockApiError(503))
-      .mockResolvedValueOnce((async function* () { yield { text: 'solution' } })())
-    const result = collect(streamGemini(request()))
+      .mockResolvedValueOnce(
+        (async function* () {
+          yield { text: 'solution' }
+        })(),
+      )
+    const result = collect(streamGemini({ ...request(), imageDataUrl: undefined }))
     await vi.advanceTimersByTimeAsync(0)
     expect(mocks.generate).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(999)
@@ -242,7 +339,7 @@ describe('Gemini streaming', () => {
   it('reports the final 503 without retrying indefinitely', async () => {
     vi.useFakeTimers()
     mocks.generate.mockRejectedValue(new mocks.MockApiError(503))
-    const result = expect(collect(streamGemini(request()))).rejects.toThrow('HTTP 503')
+    const result = expect(collect(streamGemini({ ...request(), imageDataUrl: undefined }))).rejects.toThrow('HTTP 503')
     await vi.advanceTimersByTimeAsync(1000)
     await result
     expect(mocks.generate).toHaveBeenCalledTimes(3)
@@ -252,8 +349,9 @@ describe('Gemini streaming', () => {
     vi.useFakeTimers()
     mocks.generate.mockRejectedValue(new mocks.MockApiError(503))
     const controller = new AbortController()
-    const result = expect(collect(streamGemini({ ...request(), signal: controller.signal })))
-      .rejects.toMatchObject({ name: 'AbortError' })
+    const result = expect(
+      collect(streamGemini({ ...request(), imageDataUrl: undefined, signal: controller.signal })),
+    ).rejects.toMatchObject({ name: 'AbortError' })
     await vi.advanceTimersByTimeAsync(0)
     controller.abort()
     await result
@@ -264,11 +362,13 @@ describe('Gemini streaming', () => {
   it('does not retry the last model for a rate limit', async () => {
     mocks.generate.mockRejectedValue(new mocks.MockApiError(429))
     await expect(collect(streamGemini(request()))).rejects.toThrow('HTTP 429')
-    expect(mocks.generate).toHaveBeenCalledTimes(2)
+    expect(mocks.generate).toHaveBeenCalledTimes(3)
   })
 
   it('rejects invalid screenshot input before contacting the provider', async () => {
-    await expect(collect(streamGemini({ ...request(), imageDataUrl: 'not-an-image' }))).rejects.toThrow('PNG data URL')
+    await expect(collect(streamGemini({ ...request(), imageDataUrl: 'not-an-image' }))).rejects.toThrow(
+      'PNG or JPEG data URL',
+    )
     expect(mocks.generate).not.toHaveBeenCalled()
   })
 })

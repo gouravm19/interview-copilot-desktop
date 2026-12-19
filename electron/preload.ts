@@ -28,6 +28,7 @@ const copilotApi: CopilotApi = {
   exportMeetingSession: (format) => ipcRenderer.invoke('session:export-meeting', format),
   abortStream: () => ipcRenderer.invoke('ai:abort-stream'),
   saveSettings: (settings) => ipcRenderer.invoke('settings:save', settings),
+  testProviders: () => ipcRenderer.invoke('settings:test-providers'),
   loadResumeFile: () => ipcRenderer.invoke('context:load', 'resume'),
   loadContext: (kind) => ipcRenderer.invoke('context:load', kind),
   exportSession: () => ipcRenderer.invoke('session:export'),

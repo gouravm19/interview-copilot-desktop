@@ -16,9 +16,14 @@ describe('streaming router', () => {
 
   it('streams chunks and reports latency once on the first token', async () => {
     const onChunk = vi.fn()
-    const gemini = vi.fn(async function* () { yield 'fallback' })
+    const gemini = vi.fn(async function* () {
+      yield 'fallback'
+    })
     const metrics = await routeStream(request(new AbortController().signal), onChunk, {
-      groq: async function* () { yield 'hello'; yield ' world' },
+      groq: async function* () {
+        yield 'hello'
+        yield ' world'
+      },
       gemini,
     })
     expect(onChunk).toHaveBeenNthCalledWith(1, 'hello', expect.any(Number))
@@ -30,8 +35,12 @@ describe('streaming router', () => {
   it('falls back on rate limits before any text', async () => {
     const onChunk = vi.fn()
     await routeStream(request(new AbortController().signal), onChunk, {
-      groq: async function* () { throw new Groq.RateLimitError(429, {}, 'rate limited', new Headers()) },
-      gemini: async function* () { yield 'fallback' },
+      groq: async function* () {
+        throw new Groq.RateLimitError(429, {}, 'rate limited', new Headers())
+      },
+      gemini: async function* () {
+        yield 'fallback'
+      },
     })
     expect(onChunk).toHaveBeenCalledWith('fallback', expect.any(Number))
   })
@@ -41,8 +50,12 @@ describe('streaming router', () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       await routeStream(request(new AbortController().signal), onChunk, {
-        groq: async function* () { return },
-        gemini: async function* () { yield 'fallback' },
+        groq: async function* () {
+          return
+        },
+        gemini: async function* () {
+          yield 'fallback'
+        },
       })
       expect(onChunk).toHaveBeenCalledWith('fallback', expect.any(Number))
       expect(warning).toHaveBeenCalledWith('Groq returned no text; trying Gemini fallback.')
@@ -52,21 +65,33 @@ describe('streaming router', () => {
   })
 
   it('reports an empty Groq response when Gemini fallback is not configured', async () => {
-    const gemini = vi.fn(async function* () { yield 'fallback' })
-    await expect(routeStream({ ...request(new AbortController().signal), geminiKey: undefined }, vi.fn(), {
-      groq: async function* () { return },
-      gemini,
-    })).rejects.toThrow('Groq returned no text. Add a Gemini API key to enable fallback, or try again.')
+    const gemini = vi.fn(async function* () {
+      yield 'fallback'
+    })
+    await expect(
+      routeStream({ ...request(new AbortController().signal), geminiKey: undefined }, vi.fn(), {
+        groq: async function* () {
+          return
+        },
+        gemini,
+      }),
+    ).rejects.toThrow('Groq returned no text. Add a Gemini API key to enable fallback, or try again.')
     expect(gemini).not.toHaveBeenCalled()
   })
 
   it('reports a Gemini fallback failure after an empty Groq response', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      await expect(routeStream(request(new AbortController().signal), vi.fn(), {
-        groq: async function* () { return },
-        gemini: async function* () { throw new Error('Gemini failed'); yield '' },
-      })).rejects.toThrow('Gemini failed')
+      await expect(
+        routeStream(request(new AbortController().signal), vi.fn(), {
+          groq: async function* () {
+            return
+          },
+          gemini: async function* () {
+            yield await Promise.reject(new Error('Gemini failed'))
+          },
+        }),
+      ).rejects.toThrow('Gemini failed')
     } finally {
       warning.mockRestore()
     }
@@ -82,7 +107,9 @@ describe('streaming router', () => {
         await new Promise(() => {})
         yield 'late'
       },
-      gemini: async function* () { yield 'fallback' },
+      gemini: async function* () {
+        yield 'fallback'
+      },
     })
     await vi.advanceTimersByTimeAsync(2500)
     await result
@@ -94,7 +121,9 @@ describe('streaming router', () => {
     vi.useFakeTimers()
     let geminiSignal: AbortSignal | undefined
     const result = routeStream({ ...request(new AbortController().signal), tier: 'deep' }, vi.fn(), {
-      groq: async function* () { yield 'unused' },
+      groq: async function* () {
+        yield 'unused'
+      },
       gemini: async function* (options) {
         geminiSignal = options.signal
         await new Promise(() => {})
@@ -111,7 +140,9 @@ describe('streaming router', () => {
     const controller = new AbortController()
     let geminiSignal: AbortSignal | undefined
     const result = routeStream({ ...request(controller.signal), tier: 'deep' }, vi.fn(), {
-      groq: async function* () { yield 'unused' },
+      groq: async function* () {
+        yield 'unused'
+      },
       gemini: async function* (options) {
         geminiSignal = options.signal
         await new Promise(() => {})
@@ -125,25 +156,46 @@ describe('streaming router', () => {
 
   it('gives screenshot-specific guidance if Gemini does not return text', async () => {
     vi.useFakeTimers()
-    const result = routeStream({ ...request(new AbortController().signal), imageDataUrl: 'data:image/png;base64,abc' }, vi.fn(), {
-      groq: async function* () { yield 'unused' },
-      gemini: async function* () { await new Promise(() => {}); yield 'late' },
-    })
-    const assertion = expect(result).rejects.toThrow('Gemini did not return a screenshot answer within 30 seconds. Please retry.')
-    await vi.advanceTimersByTimeAsync(30_000)
+    const result = routeStream(
+      { ...request(new AbortController().signal), imageDataUrl: 'data:image/png;base64,abc' },
+      vi.fn(),
+      {
+        groq: async function* () {
+          yield 'unused'
+        },
+        gemini: async function* () {
+          await new Promise(() => {})
+          yield 'late'
+        },
+      },
+    )
+    const assertion = expect(result).rejects.toThrow(
+      'Gemini did not return a screenshot answer within 40 seconds. Please retry.',
+    )
+    await vi.advanceTimersByTimeAsync(40_000)
     await assertion
   })
 
   it('does not fallback after partial output or user cancellation', async () => {
-    const gemini = vi.fn(async function* () { yield 'fallback' })
+    const gemini = vi.fn(async function* () {
+      yield 'fallback'
+    })
     const limited = new Groq.RateLimitError(429, {}, 'rate limited', new Headers())
-    await expect(routeStream(request(new AbortController().signal), vi.fn(), {
-      groq: async function* () { yield 'partial'; throw limited },
-      gemini,
-    })).rejects.toBe(limited)
+    await expect(
+      routeStream(request(new AbortController().signal), vi.fn(), {
+        groq: async function* () {
+          yield 'partial'
+          throw limited
+        },
+        gemini,
+      }),
+    ).rejects.toBe(limited)
     const controller = new AbortController()
     const result = routeStream(request(controller.signal), vi.fn(), {
-      groq: async function* () { await new Promise(() => {}); yield 'late' },
+      groq: async function* () {
+        await new Promise(() => {})
+        yield 'late'
+      },
       gemini,
     })
     controller.abort()
@@ -152,39 +204,77 @@ describe('streaming router', () => {
   })
 
   it('routes screenshots only to Gemini', async () => {
-    const groq = vi.fn(async function* () { yield 'wrong' })
-    const gemini = vi.fn(async function* () { yield 'solution' })
-    await routeStream({ ...request(new AbortController().signal), imageDataUrl: 'data:image/png;base64,abc' }, vi.fn(), { groq, gemini })
+    const groq = vi.fn(async function* () {
+      yield 'wrong'
+    })
+    const gemini = vi.fn(async function* () {
+      yield 'solution'
+    })
+    await routeStream(
+      { ...request(new AbortController().signal), imageDataUrl: 'data:image/png;base64,abc' },
+      vi.fn(),
+      { groq, gemini },
+    )
     expect(groq).not.toHaveBeenCalled()
-    expect(gemini).toHaveBeenCalledWith(expect.objectContaining({ imageDataUrl: 'data:image/png;base64,abc' }))
+    expect(gemini).toHaveBeenCalledWith(
+      expect.objectContaining({ imageDataUrl: 'data:image/png;base64,abc', deep: false }),
+    )
   })
 
   it('forwards a recovered screenshot answer as a replacement', async () => {
     const onChunk = vi.fn()
-    await routeStream({ ...request(new AbortController().signal), imageDataUrl: 'data:image/png;base64,abc' }, onChunk, {
-      groq: async function* () { yield 'unused' },
-      gemini: async function* () { yield 'partial'; yield { replacement: 'complete' } },
-    })
+    await routeStream(
+      { ...request(new AbortController().signal), imageDataUrl: 'data:image/png;base64,abc' },
+      onChunk,
+      {
+        groq: async function* () {
+          yield 'unused'
+        },
+        gemini: async function* () {
+          yield 'partial'
+          yield { replacement: 'complete' }
+        },
+      },
+    )
     expect(onChunk).toHaveBeenNthCalledWith(1, 'partial', expect.any(Number))
     expect(onChunk).toHaveBeenNthCalledWith(2, 'complete', null, true)
   })
 
   it('uses the selected tier and routes deep requests directly to Gemini', async () => {
-    const groq = vi.fn(async function* () { yield 'groq' })
-    const gemini = vi.fn(async function* () { yield 'gemini' })
+    const groq = vi.fn(async function* () {
+      yield 'groq'
+    })
+    const gemini = vi.fn(async function* () {
+      yield 'gemini'
+    })
     await routeStream({ ...request(new AbortController().signal), tier: 'fast' }, vi.fn(), { groq, gemini })
     expect(groq).toHaveBeenCalledWith(expect.objectContaining({ ultraFast: true }))
-    await routeStream({ ...request(new AbortController().signal), tier: 'deep', groqKey: undefined }, vi.fn(), { groq, gemini })
+    await routeStream({ ...request(new AbortController().signal), tier: 'deep', groqKey: undefined }, vi.fn(), {
+      groq,
+      gemini,
+    })
     expect(groq).toHaveBeenCalledOnce()
-    expect(gemini).toHaveBeenCalledWith(expect.objectContaining({ model: 'gemini-4-hydrogen', fallbackModel: 'gemini-3.8-flash' }))
+    expect(gemini).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'gemini-3.6-flash', fallbackModel: 'gemini-4-hydrogen' }),
+    )
   })
 
   it('uses the Deep Gemini model for an explicitly deep screenshot request', async () => {
-    const gemini = vi.fn(async function* () { yield 'analysis' })
-    await routeStream({ ...request(new AbortController().signal), imageDataUrl: 'data:image/png;base64,abc', tier: 'deep' }, vi.fn(), {
-      groq: async function* () { yield 'wrong' },
-      gemini,
+    const gemini = vi.fn(async function* () {
+      yield 'analysis'
     })
-    expect(gemini).toHaveBeenCalledWith(expect.objectContaining({ model: 'gemini-4-hydrogen', fallbackModel: 'gemini-3.8-flash' }))
+    await routeStream(
+      { ...request(new AbortController().signal), imageDataUrl: 'data:image/png;base64,abc', tier: 'deep' },
+      vi.fn(),
+      {
+        groq: async function* () {
+          yield 'wrong'
+        },
+        gemini,
+      },
+    )
+    expect(gemini).toHaveBeenCalledWith(
+      expect.objectContaining({ imageDataUrl: 'data:image/png;base64,abc', deep: true }),
+    )
   })
 })

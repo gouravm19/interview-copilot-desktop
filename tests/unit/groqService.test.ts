@@ -16,28 +16,45 @@ describe('Groq streaming', () => {
     [true, 'openai/gpt-oss-20b', 1024],
     [false, 'openai/gpt-oss-120b', 2048],
   ])('requests a visible answer with a sufficient token budget (fast: %s)', async (ultraFast, model, budget) => {
-    mocks.create.mockResolvedValue((async function* () {
-      yield { choices: [{ delta: { content: 'answer' }, finish_reason: null }] }
-      yield { choices: [{ delta: {}, finish_reason: 'stop' }] }
-    })())
+    mocks.create.mockResolvedValue(
+      (async function* () {
+        yield { choices: [{ delta: { content: 'answer' }, finish_reason: null }] }
+        yield { choices: [{ delta: {}, finish_reason: 'stop' }] }
+      })(),
+    )
     const signal = new AbortController().signal
     const result = []
-    for await (const text of streamGroq({ apiKey: 'key', system: 'system', question: 'question', ultraFast, signal })) result.push(text)
+    for await (const text of streamGroq({ apiKey: 'key', system: 'system', question: 'question', ultraFast, signal }))
+      result.push(text)
     expect(result).toEqual(['answer'])
-    expect(mocks.create).toHaveBeenCalledWith(expect.objectContaining({
-      model, reasoning_effort: 'low', max_completion_tokens: budget, stream: true,
-    }), { signal })
+    expect(mocks.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model,
+        reasoning_effort: 'low',
+        max_completion_tokens: budget,
+        stream: true,
+      }),
+      { signal },
+    )
   })
 
   it('logs the finish reason when Groq returns no visible text', async () => {
-    mocks.create.mockResolvedValue((async function* () {
-      yield { choices: [{ delta: {}, finish_reason: 'length' }] }
-    })())
+    mocks.create.mockResolvedValue(
+      (async function* () {
+        yield { choices: [{ delta: {}, finish_reason: 'length' }] }
+      })(),
+    )
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       for await (const _text of streamGroq({
-        apiKey: 'key', system: 'system', question: 'question', ultraFast: true, signal: new AbortController().signal,
-      })) { /* consume stream */ }
+        apiKey: 'key',
+        system: 'system',
+        question: 'question',
+        ultraFast: true,
+        signal: new AbortController().signal,
+      })) {
+        /* consume stream */
+      }
       expect(warning).toHaveBeenCalledWith('Groq finished without visible text (reason: length).')
     } finally {
       warning.mockRestore()

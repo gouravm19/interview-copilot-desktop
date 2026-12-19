@@ -3,7 +3,10 @@ import type { ProfileCommand } from '../../src/types/ipc'
 import { parseContextFile } from '../services/contextParser'
 import type { ProfileStore } from '../services/profileStore'
 
-export function registerProfileHandlers(requireOverlay: (event: IpcMainInvokeEvent) => BrowserWindow, store: ProfileStore): void {
+export function registerProfileHandlers(
+  requireOverlay: (event: IpcMainInvokeEvent) => BrowserWindow,
+  store: ProfileStore,
+): void {
   ipcMain.handle('profiles:manage', (event, command: unknown) => {
     requireOverlay(event)
     return store.execute(command as ProfileCommand)

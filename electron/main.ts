@@ -9,7 +9,14 @@ import { ProfileStore } from './services/profileStore'
 import { MeetingSessionService } from './services/meetingSessionService'
 import { ShortcutManager } from './services/shortcutManager'
 import { captureActiveDisplay, listCaptureWindows } from './utils/screenCapture'
-import { configureOverlay, HUD_SIZES, moveOverlay, setClickThrough, setHudState, setOverlayOpacity } from './utils/windowStealth'
+import {
+  configureOverlay,
+  HUD_SIZES,
+  moveOverlay,
+  setClickThrough,
+  setHudState,
+  setOverlayOpacity,
+} from './utils/windowStealth'
 
 let overlay: BrowserWindow | null = null
 let clickThrough = false
@@ -19,8 +26,10 @@ let shortcutQueue = Promise.resolve()
 
 function requireOverlay(event: IpcMainInvokeEvent): BrowserWindow {
   if (
-    !overlay || overlay.isDestroyed() ||
-    event.sender !== overlay.webContents || event.senderFrame !== overlay.webContents.mainFrame
+    !overlay ||
+    overlay.isDestroyed() ||
+    event.sender !== overlay.webContents ||
+    event.senderFrame !== overlay.webContents.mainFrame
   ) {
     throw new Error('Untrusted IPC sender.')
   }
@@ -77,7 +86,8 @@ function registerIpcHandlers(): void {
   })
   ipcMain.handle('overlay:toggle-click-through', (event) => {
     const window = requireOverlay(event)
-    if (!clickThrough && !shortcutManager.isRegistered('click-through')) throw new Error('Cannot enable click-through: its recovery shortcut is unavailable.')
+    if (!clickThrough && !shortcutManager.isRegistered('click-through'))
+      throw new Error('Cannot enable click-through: its recovery shortcut is unavailable.')
     clickThrough = !clickThrough
     setClickThrough(window, clickThrough)
     sendHotkey({ action: 'click-through', enabled: clickThrough })
@@ -123,18 +133,23 @@ async function registerShortcuts(): Promise<void> {
   })
   await shortcutManager.initialize()
   shortcutErrors.push(...shortcutManager.errors)
-  const shortcuts: [string, () => void][] = ([
+  const shortcuts: [string, () => void][] = (
+    [
       ['Up', 0, -20],
       ['Down', 0, 20],
       ['Left', -20, 0],
       ['Right', 20, 0],
-    ] as const).map(([key, dx, dy]): [string, () => void] => [
-      `CommandOrControl+Shift+${key}`,
-      () => {
-        if (overlay && !overlay.isDestroyed()) moveOverlay(overlay, dx, dy)
-      },
-    ])
+    ] as const
+  ).map(([key, dx, dy]): [string, () => void] => [
+    `CommandOrControl+Shift+${key}`,
+    () => {
+      if (overlay && !overlay.isDestroyed()) moveOverlay(overlay, dx, dy)
+    },
+  ])
   shortcuts.push(['CommandOrControl+Shift+C', () => sendHotkey({ action: 'collapse' })])
+  shortcuts.push(['CommandOrControl+Shift+P', () => sendHotkey({ action: 'pause-audio' })])
+  shortcuts.push(['CommandOrControl+Shift+Space', () => sendHotkey({ action: 'pause-audio' })])
+  shortcuts.push(['CommandOrControl+Shift+L', () => sendHotkey({ action: 'lock-answer' })])
 
   for (const [accelerator, action] of shortcuts) {
     try {
@@ -183,27 +198,28 @@ function createWindow(): void {
   })
 
   const rendererUrl = process.env.ELECTRON_RENDERER_URL
-  const loading = rendererUrl
-    ? window.loadURL(rendererUrl)
-    : window.loadFile(join(__dirname, '../renderer/index.html'))
+  const loading = rendererUrl ? window.loadURL(rendererUrl) : window.loadFile(join(__dirname, '../renderer/index.html'))
   void loading.catch((error: unknown) => {
     console.error('Unable to load the renderer.', error)
   })
 }
 
-app.whenReady().then(async () => {
-  await registerShortcuts()
-  registerIpcHandlers()
-  registerAudioHandler(() => overlay)
-  createWindow()
+app
+  .whenReady()
+  .then(async () => {
+    await registerShortcuts()
+    registerIpcHandlers()
+    registerAudioHandler(() => overlay)
+    createWindow()
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow()
+    })
   })
-}).catch((error: unknown) => {
-  console.error('Unable to initialize the application.', error)
-  app.quit()
-})
+  .catch((error: unknown) => {
+    console.error('Unable to initialize the application.', error)
+    app.quit()
+  })
 
 app.on('will-quit', () => globalShortcut.unregisterAll())
 app.on('window-all-closed', () => {

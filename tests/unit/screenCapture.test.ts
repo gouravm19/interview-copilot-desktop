@@ -5,18 +5,26 @@ const mocks = vi.hoisted(() => ({
   getDisplayNearestPoint: vi.fn(),
   getCursorScreenPoint: vi.fn(),
   readImage: vi.fn(),
+  createFromDataURL: vi.fn(),
 }))
 
 vi.mock('electron', () => ({
   desktopCapturer: { getSources: mocks.getSources },
   clipboard: { readImage: mocks.readImage },
+  nativeImage: { createFromDataURL: mocks.createFromDataURL },
   screen: {
     getDisplayNearestPoint: mocks.getDisplayNearestPoint,
     getCursorScreenPoint: mocks.getCursorScreenPoint,
   },
 }))
 
-import { captureActiveDisplay, captureClipboard, captureWindow, listCaptureWindows } from '../../electron/utils/screenCapture'
+import {
+  captureActiveDisplay,
+  captureClipboard,
+  captureWindow,
+  listCaptureWindows,
+  prepareScreenshot,
+} from '../../electron/utils/screenCapture'
 
 describe('active display capture', () => {
   beforeEach(() => {
@@ -54,7 +62,10 @@ describe('active display capture', () => {
       { id: 'window:1:0', name: 'First', thumbnail: { isEmpty: () => false, toDataURL: () => 'first' } },
       { id: 'window:2:0', name: 'Second', thumbnail: { isEmpty: () => false, toDataURL: () => 'second' } },
     ])
-    await expect(listCaptureWindows()).resolves.toEqual([{ id: 'window:1:0', name: 'First' }, { id: 'window:2:0', name: 'Second' }])
+    await expect(listCaptureWindows()).resolves.toEqual([
+      { id: 'window:1:0', name: 'First' },
+      { id: 'window:2:0', name: 'Second' },
+    ])
     await expect(captureWindow('window:2:0')).resolves.toBe('second')
     await expect(captureWindow('window:3:0')).rejects.toThrow('no longer available')
   })
@@ -62,5 +73,18 @@ describe('active display capture', () => {
   it('rejects an empty clipboard instead of returning a blank image', () => {
     mocks.readImage.mockReturnValue({ isEmpty: () => true })
     expect(() => captureClipboard()).toThrow('does not contain an image')
+  })
+
+  it('resizes a screenshot preserving aspect ratio and encodes JPEG at quality 80', () => {
+    const toJPEG = vi.fn(() => Buffer.from('image'))
+    const resize = vi.fn(() => ({ toJPEG }))
+    mocks.createFromDataURL.mockReturnValue({
+      isEmpty: () => false,
+      getSize: () => ({ width: 2560, height: 1440 }),
+      resize,
+    })
+    expect(prepareScreenshot('data:image/png;base64,YQ==')).toBe('data:image/jpeg;base64,aW1hZ2U=')
+    expect(resize).toHaveBeenCalledWith({ width: 1280, height: 720, quality: 'best' })
+    expect(toJPEG).toHaveBeenCalledWith(80)
   })
 })

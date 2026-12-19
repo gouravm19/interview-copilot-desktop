@@ -17,5 +17,8 @@ export function answerSections(answer: string): { short: string; detailed: strin
   const afterShort = answer.slice(shortIndex + SHORT.length)
   const detailedIndex = afterShort.indexOf(DETAILED)
   if (detailedIndex < 0) return { short: withoutPartialMarker(afterShort, DETAILED).trim(), detailed: '' }
-  return { short: afterShort.slice(0, detailedIndex).trim(), detailed: afterShort.slice(detailedIndex + DETAILED.length).trim() }
+  return {
+    short: afterShort.slice(0, detailedIndex).trim(),
+    detailed: afterShort.slice(detailedIndex + DETAILED.length).trim(),
+  }
 }

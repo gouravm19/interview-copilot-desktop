@@ -1,20 +1,52 @@
 import { randomUUID } from 'node:crypto'
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import type { ExtractedHighlights, ModelTier, ProfileCommand, ProfileData, ProfileInput, PromptInput } from '../../src/types/ipc'
+import type {
+  ExtractedHighlights,
+  ModelTier,
+  ProfileCommand,
+  ProfileData,
+  ProfileInput,
+  PromptInput,
+} from '../../src/types/ipc'
 
 const templates: Array<Omit<PromptInput, 'isDefault'>> = [
-  { name: 'Concise + Work Metric', systemInstruction: 'Give a concise answer and cite a relevant verified work metric when available.', preferredTier: 'smart' },
-  { name: 'STAR Behavioral Story', systemInstruction: 'Use Situation, Task, Action and Result, based only on the supplied experience.', preferredTier: 'smart' },
-  { name: 'System Design & Trade-offs', systemInstruction: 'Explain architecture, trade-offs, failure modes and scaling.', preferredTier: 'deep' },
-  { name: 'Coding Optimal + Complexity', systemInstruction: 'Explain an optimal solution, complexity and edge cases.', preferredTier: 'smart' },
-  { name: 'Executive Summary', systemInstruction: 'Provide a concise executive summary and practical recommendations.', preferredTier: 'fast' },
+  {
+    name: 'Concise + Work Metric',
+    systemInstruction: 'Give a concise answer and cite a relevant verified work metric when available.',
+    preferredTier: 'smart',
+  },
+  {
+    name: 'STAR Behavioral Story',
+    systemInstruction: 'Use Situation, Task, Action and Result, based only on the supplied experience.',
+    preferredTier: 'smart',
+  },
+  {
+    name: 'System Design & Trade-offs',
+    systemInstruction: 'Explain architecture, trade-offs, failure modes and scaling.',
+    preferredTier: 'deep',
+  },
+  {
+    name: 'Coding Optimal + Complexity',
+    systemInstruction: 'Explain an optimal solution, complexity and edge cases.',
+    preferredTier: 'smart',
+  },
+  {
+    name: 'Executive Summary',
+    systemInstruction: 'Provide a concise executive summary and practical recommendations.',
+    preferredTier: 'fast',
+  },
 ]
 
 export function extractHighlights(text: string): ExtractedHighlights {
-  const lines = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
   const matching = (pattern: RegExp) => lines.filter((line) => pattern.test(line))
   return {
-    techStack: matching(/\b(?:java|python|typescript|javascript|sql|aws|azure|gcp|docker|kubernetes|react|node\.?js|postgresql|mysql|redis|kafka|spring)\b/i),
+    techStack: matching(
+      /\b(?:java|python|typescript|javascript|sql|aws|azure|gcp|docker|kubernetes|react|node\.?js|postgresql|mysql|redis|kafka|spring)\b/i,
+    ),
     companiesAndRoles: matching(/\b(?:engineer|developer|architect|company|corporation|inc\.|ltd\.|manager)\b/i),
     achievements: matching(/(?:\b\d+(?:\.\d+)?\s*(?:%|percent|ms|seconds?|hours?|x\b|million|billion)|[$£€]\s*\d)/i),
     projects: matching(/\b(?:project|built|designed|implemented|developed|architected)\b/i),
@@ -54,12 +86,22 @@ function profileInput(value: unknown): ProfileInput {
 function promptInput(value: unknown): PromptInput {
   if (!value || typeof value !== 'object') throw new Error('Invalid prompt.')
   const input = value as Record<string, unknown>
-  if (typeof input.name !== 'string' || !input.name.trim() ||
-      typeof input.systemInstruction !== 'string' || !input.systemInstruction.trim() ||
-      !isTier(input.preferredTier) || typeof input.isDefault !== 'boolean') {
+  if (
+    typeof input.name !== 'string' ||
+    !input.name.trim() ||
+    typeof input.systemInstruction !== 'string' ||
+    !input.systemInstruction.trim() ||
+    !isTier(input.preferredTier) ||
+    typeof input.isDefault !== 'boolean'
+  ) {
     throw new Error('Invalid prompt.')
   }
-  return { name: input.name, systemInstruction: input.systemInstruction, preferredTier: input.preferredTier, isDefault: input.isDefault }
+  return {
+    name: input.name,
+    systemInstruction: input.systemInstruction,
+    preferredTier: input.preferredTier,
+    isDefault: input.isDefault,
+  }
 }
 
 function initialData(): ProfileData {
@@ -89,21 +131,27 @@ export class ProfileStore {
     const data: unknown = JSON.parse(raw)
     if (!data || typeof data !== 'object') throw new Error('Invalid profile store.')
     const value = data as ProfileData
-    if (!Array.isArray(value.profiles) || !Array.isArray(value.prompts) ||
-        !(value.activeProfileId === null || typeof value.activeProfileId === 'string') ||
-        !(value.activePromptId === null || typeof value.activePromptId === 'string')) {
+    if (
+      !Array.isArray(value.profiles) ||
+      !Array.isArray(value.prompts) ||
+      !(value.activeProfileId === null || typeof value.activeProfileId === 'string') ||
+      !(value.activePromptId === null || typeof value.activePromptId === 'string')
+    ) {
       throw new Error('Invalid profile store.')
     }
     for (const profile of value.profiles) {
       profileInput(profile)
-      if (typeof profile.id !== 'string' || typeof profile.updatedAt !== 'string' || !profile.extractedHighlights) throw new Error('Invalid stored profile.')
+      if (typeof profile.id !== 'string' || typeof profile.updatedAt !== 'string' || !profile.extractedHighlights)
+        throw new Error('Invalid stored profile.')
     }
     for (const prompt of value.prompts) {
       promptInput(prompt)
       if (typeof prompt.id !== 'string') throw new Error('Invalid stored prompt.')
     }
-    if ((value.activeProfileId && !value.profiles.some((profile) => profile.id === value.activeProfileId)) ||
-        (value.activePromptId && !value.prompts.some((prompt) => prompt.id === value.activePromptId))) {
+    if (
+      (value.activeProfileId && !value.profiles.some((profile) => profile.id === value.activeProfileId)) ||
+      (value.activePromptId && !value.prompts.some((prompt) => prompt.id === value.activePromptId))
+    ) {
       throw new Error('Invalid active profile or prompt.')
     }
     return value
@@ -111,7 +159,8 @@ export class ProfileStore {
 
   execute(command: ProfileCommand): Promise<ProfileData> {
     const operation = this.queue.then(async () => {
-      if (!command || typeof command !== 'object' || typeof command.action !== 'string') throw new Error('Invalid profile command.')
+      if (!command || typeof command !== 'object' || typeof command.action !== 'string')
+        throw new Error('Invalid profile command.')
       const data = await this.read()
       switch (command.action) {
         case 'list':
@@ -122,7 +171,12 @@ export class ProfileStore {
           const id = command.action === 'create-profile' ? randomUUID() : command.id
           const index = data.profiles.findIndex((profile) => profile.id === id)
           if (command.action === 'update-profile' && index < 0) throw new Error('Profile not found.')
-          const profile = { ...value, id, extractedHighlights: value.extractedHighlights ?? extractHighlights(value.resumeText), updatedAt: new Date().toISOString() }
+          const profile = {
+            ...value,
+            id,
+            extractedHighlights: value.extractedHighlights ?? extractHighlights(value.resumeText),
+            updatedAt: new Date().toISOString(),
+          }
           if (index < 0) data.profiles.push(profile)
           else data.profiles[index] = profile
           break
@@ -133,7 +187,8 @@ export class ProfileStore {
           if (data.activeProfileId === command.id) data.activeProfileId = null
           break
         case 'set-active-profile':
-          if (command.id !== null && !data.profiles.some((profile) => profile.id === command.id)) throw new Error('Profile not found.')
+          if (command.id !== null && !data.profiles.some((profile) => profile.id === command.id))
+            throw new Error('Profile not found.')
           data.activeProfileId = command.id
           break
         case 'create-prompt':
@@ -153,7 +208,8 @@ export class ProfileStore {
           if (data.activePromptId === command.id) data.activePromptId = null
           break
         case 'set-active-prompt':
-          if (command.id !== null && !data.prompts.some((prompt) => prompt.id === command.id)) throw new Error('Prompt not found.')
+          if (command.id !== null && !data.prompts.some((prompt) => prompt.id === command.id))
+            throw new Error('Prompt not found.')
           data.activePromptId = command.id
           break
         default:
@@ -165,14 +221,20 @@ export class ProfileStore {
         await writeFile(temporaryPath, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 })
         await rename(temporaryPath, this.path)
       } catch (error) {
-        try { await unlink(temporaryPath) } catch (cleanupError) {
-          if ((cleanupError as NodeJS.ErrnoException).code !== 'ENOENT') console.error('Unable to remove temporary profile file.', cleanupError)
+        try {
+          await unlink(temporaryPath)
+        } catch (cleanupError) {
+          if ((cleanupError as NodeJS.ErrnoException).code !== 'ENOENT')
+            console.error('Unable to remove temporary profile file.', cleanupError)
         }
         throw error
       }
       return data
     })
-    this.queue = operation.then(() => undefined, () => undefined)
+    this.queue = operation.then(
+      () => undefined,
+      () => undefined,
+    )
     return operation
   }
 }

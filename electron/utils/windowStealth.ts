@@ -12,7 +12,10 @@ export function setHudState(window: BrowserWindow, state: HudState, workArea: El
   const size = HUD_SIZES[state]
   const width = Math.min(size.width, workArea.width)
   const height = Math.min(size.height, workArea.height)
-  const x = Math.max(workArea.x, Math.min(Math.round(bounds.x + bounds.width / 2 - width / 2), workArea.x + workArea.width - width))
+  const x = Math.max(
+    workArea.x,
+    Math.min(Math.round(bounds.x + bounds.width / 2 - width / 2), workArea.x + workArea.width - width),
+  )
   const y = Math.max(workArea.y, Math.min(bounds.y, workArea.y + workArea.height - height))
   window.setBounds({ x, y, width, height })
 }

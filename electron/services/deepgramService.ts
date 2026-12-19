@@ -61,7 +61,9 @@ export class DeepgramStream {
     this.socket = socket
     this.connectTimer = setTimeout(() => {
       if (socket.readyState !== WebSocket.CONNECTING) return
-      try { socket.close() } catch (error) {
+      try {
+        socket.close()
+      } catch (error) {
         console.error('Unable to close a timed-out transcription connection.', error)
         this.fail('The transcription connection timed out.')
       }
@@ -72,9 +74,13 @@ export class DeepgramStream {
       this.emit({ sessionId: this.sessionId, type: 'status', status: 'connected' })
       this.keepAliveTimer = setInterval(() => {
         if (socket.readyState !== WebSocket.OPEN) return
-        try { socket.send(JSON.stringify({ type: 'KeepAlive' })) } catch (error) {
+        try {
+          socket.send(JSON.stringify({ type: 'KeepAlive' }))
+        } catch (error) {
           console.error('Unable to keep transcription connection alive.', error)
-          try { socket.close() } catch (closeError) {
+          try {
+            socket.close()
+          } catch (closeError) {
             console.error('Unable to close transcription connection.', closeError)
             this.fail('The transcription connection failed.')
           }
@@ -86,19 +92,33 @@ export class DeepgramStream {
       try {
         const message: unknown = JSON.parse(event.data)
         if (!message || typeof message !== 'object') return
-        const result = message as { type?: unknown; is_final?: unknown; start?: unknown; channel?: { alternatives?: { transcript?: unknown }[] } }
+        const result = message as {
+          type?: unknown
+          is_final?: unknown
+          start?: unknown
+          channel?: { alternatives?: { transcript?: unknown }[] }
+        }
         const text = result.channel?.alternatives?.[0]?.transcript
         if (result.type === 'Results' && typeof text === 'string' && text.trim()) {
           this.retries = 0
           const transcript: Extract<TranscriptEvent, { type: 'transcript' }> = {
-            sessionId: this.sessionId, type: 'transcript', text: text.trim(), isFinal: result.is_final === true,
+            sessionId: this.sessionId,
+            type: 'transcript',
+            text: text.trim(),
+            isFinal: result.is_final === true,
           }
-          if (typeof result.start === 'number' && Number.isFinite(result.start) && result.start >= 0) transcript.segmentStart = result.start
+          if (typeof result.start === 'number' && Number.isFinite(result.start) && result.start >= 0)
+            transcript.segmentStart = result.start
           this.emit(transcript)
         }
       } catch (error) {
         console.error('Invalid transcription response.', error)
-        this.emit({ sessionId: this.sessionId, type: 'status', status: 'error', message: 'Invalid transcription response.' })
+        this.emit({
+          sessionId: this.sessionId,
+          type: 'status',
+          status: 'error',
+          message: 'Invalid transcription response.',
+        })
         void this.stop()
       }
     }
@@ -116,7 +136,12 @@ export class DeepgramStream {
         return
       }
       const delay = Math.min(500 * 2 ** this.retries++, 10_000)
-      this.emit({ sessionId: this.sessionId, type: 'status', status: 'reconnecting', message: 'Audio during reconnection is not transcribed.' })
+      this.emit({
+        sessionId: this.sessionId,
+        type: 'status',
+        status: 'reconnecting',
+        message: 'Audio during reconnection is not transcribed.',
+      })
       this.retryTimer = setTimeout(() => this.connect(), delay)
     }
   }
@@ -126,7 +151,8 @@ export class DeepgramStream {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN || this.stopping) {
       return false
     }
-    if (this.socket.bufferedAmount > 2 * 1024 * 1024) throw new Error('Transcription is too slow to keep up with audio.')
+    if (this.socket.bufferedAmount > 2 * 1024 * 1024)
+      throw new Error('Transcription is too slow to keep up with audio.')
     this.socket.send(chunk)
     return true
   }
@@ -144,7 +170,14 @@ export class DeepgramStream {
           socket.close()
           resolve()
         }, 1500)
-        socket.addEventListener('close', () => { clearTimeout(timeout); resolve() }, { once: true })
+        socket.addEventListener(
+          'close',
+          () => {
+            clearTimeout(timeout)
+            resolve()
+          },
+          { once: true },
+        )
         try {
           socket.send(JSON.stringify({ type: 'CloseStream' }))
         } catch (error) {

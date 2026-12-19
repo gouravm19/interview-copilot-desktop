@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
-import { configureOverlay, moveOverlay, setClickThrough, setHudState, setOverlayOpacity } from '../../electron/utils/windowStealth'
+import {
+  configureOverlay,
+  moveOverlay,
+  setClickThrough,
+  setHudState,
+  setOverlayOpacity,
+} from '../../electron/utils/windowStealth'
 
 function fakeWindow() {
   const methods = {

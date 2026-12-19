@@ -17,8 +17,13 @@ const actions = Object.keys(DEFAULT_HOTKEYS) as HotkeyAction[]
 function isBindings(value: unknown): value is HotkeyBindings {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const record = value as Record<string, unknown>
-  if (!actions.every((action) => typeof record[action] === 'string' &&
-    record[action].trim().length > 0 && record[action].length <= 100)) return false
+  if (
+    !actions.every(
+      (action) =>
+        typeof record[action] === 'string' && record[action].trim().length > 0 && record[action].length <= 100,
+    )
+  )
+    return false
   const shortcuts = actions.map((action) => String(record[action]).trim().toLowerCase())
   return new Set(shortcuts).size === shortcuts.length
 }
@@ -43,8 +48,11 @@ export class ShortcutManager {
         const migrated = { ...DEFAULT_HOTKEYS, ...value }
         const record = value as Record<string, unknown>
         const legacyActions = actions.filter((action) => action !== 'condense')
-        if (!legacyActions.every((action) => typeof record[action] === 'string') ||
-            !isBindings({ ...migrated, condense: '__legacy_condense__' })) throw new Error('Invalid saved hotkeys.')
+        if (
+          !legacyActions.every((action) => typeof record[action] === 'string') ||
+          !isBindings({ ...migrated, condense: '__legacy_condense__' })
+        )
+          throw new Error('Invalid saved hotkeys.')
         this.bindings = migrated
       } else {
         throw new Error('Invalid saved hotkeys.')
@@ -75,7 +83,9 @@ export class ShortcutManager {
     if (failures.length) {
       this.unregister()
       const restoreFailures = this.registerBindings(previous)
-      throw new Error(`Hotkey update failed: ${failures.join(', ')}.${restoreFailures.length ? ` Could not restore: ${restoreFailures.join(', ')}.` : ''}`)
+      throw new Error(
+        `Hotkey update failed: ${failures.join(', ')}.${restoreFailures.length ? ` Could not restore: ${restoreFailures.join(', ')}.` : ''}`,
+      )
     }
     const directory = app.getPath('userData')
     const path = join(directory, 'hotkeys.json')
@@ -86,12 +96,16 @@ export class ShortcutManager {
       await rename(temporary, path)
       this.bindings = next
     } catch (error) {
-      try { await unlink(temporary) } catch (cleanupError) {
-        if ((cleanupError as NodeJS.ErrnoException).code !== 'ENOENT') console.error('Unable to remove temporary hotkey file.', cleanupError)
+      try {
+        await unlink(temporary)
+      } catch (cleanupError) {
+        if ((cleanupError as NodeJS.ErrnoException).code !== 'ENOENT')
+          console.error('Unable to remove temporary hotkey file.', cleanupError)
       }
       this.unregister()
       const restoreFailures = this.registerBindings(previous)
-      if (restoreFailures.length) throw new Error(`Unable to save hotkeys and restore: ${restoreFailures.join(', ')}.`, { cause: error })
+      if (restoreFailures.length)
+        throw new Error(`Unable to save hotkeys and restore: ${restoreFailures.join(', ')}.`, { cause: error })
       throw error
     }
   }

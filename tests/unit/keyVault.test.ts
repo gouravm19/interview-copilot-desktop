@@ -48,7 +48,11 @@ describe('provider key vault', () => {
     expect(stored).not.toContain('secret-two')
     expect(stored).not.toContain('secret-three')
     expect(mocks.encrypt).toHaveBeenCalledWith('secret-one')
-    expect(await loadProviderKeys()).toMatchObject({ groqKey: 'secret-one', geminiKey: 'secret-two', deepgramKey: 'secret-three' })
+    expect(await loadProviderKeys()).toMatchObject({
+      groqKey: 'secret-one',
+      geminiKey: 'secret-two',
+      deepgramKey: 'secret-three',
+    })
     await saveProviderKeys({ groqApiKey: null })
     expect((await loadProviderKeys()).groqKey).toBeUndefined()
   })

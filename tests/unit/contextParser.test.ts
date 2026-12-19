@@ -28,9 +28,13 @@ async function file(name: string, contents: string): Promise<string> {
 describe('context parsing', () => {
   it('extracts PDF and compresses Markdown/text whitespace', async () => {
     await expect(parseContextFile(await file('resume.pdf', 'pdf bytes'))).resolves.toBe('PDF experience and skills')
-    await expect(parseContextFile(await file('job.md', '  role \n\n requirements  '))).resolves.toBe('role requirements')
+    await expect(parseContextFile(await file('job.md', '  role \n\n requirements  '))).resolves.toBe(
+      'role requirements',
+    )
     await expect(parseContextFile(await file('resume.txt', ' skill \t practice '))).resolves.toBe('skill practice')
-    await expect(parseContextFile(await file('profile.md', 'Java\nBuilt a service'), true)).resolves.toBe('Java\nBuilt a service')
+    await expect(parseContextFile(await file('profile.md', 'Java\nBuilt a service'), true)).resolves.toBe(
+      'Java\nBuilt a service',
+    )
   })
 
   it('rejects unsupported, empty, or oversized content', async () => {

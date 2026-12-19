@@ -19,13 +19,19 @@ export async function parseContextFile(path: string, preserveLines = false): Pro
   const extension = extname(path).toLowerCase()
   if (!['.pdf', '.md', '.txt'].includes(extension)) throw new Error('Choose a PDF, Markdown, or text file.')
   const info = await stat(path)
-  if (!info.isFile() || info.size > 5 * 1024 * 1024) throw new Error('Context files must be regular files no larger than 5 MB.')
+  if (!info.isFile() || info.size > 5 * 1024 * 1024)
+    throw new Error('Context files must be regular files no larger than 5 MB.')
   const data = await readFile(path)
   const text = extension === '.pdf' ? (await pdfParse(data)).text : data.toString('utf8')
   const compressed = text.replace(/\s+/g, ' ').trim()
   if (!compressed) throw new Error('The selected file contains no extractable text.')
   if (compressed.length > 50_000) throw new Error('The extracted context exceeds 50,000 characters.')
-  return preserveLines ? text.replace(/[^\S\r\n]+/g, ' ').replace(/\r\n?/g, '\n').trim() : compressed
+  return preserveLines
+    ? text
+        .replace(/[^\S\r\n]+/g, ' ')
+        .replace(/\r\n?/g, '\n')
+        .trim()
+    : compressed
 }
 
 export function buildSystemPrompt(mode: AnswerMode, context: InterviewContext, instructionOverride?: string): string {

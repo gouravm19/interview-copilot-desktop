@@ -7,7 +7,12 @@ describe('in-memory meeting session', () => {
     meeting.addTranscript('What is a transaction?')
     meeting.addTranscript('Thank you.')
     meeting.addNote('Review isolation levels.')
-    meeting.addAnswer({ question: 'What is a transaction?', answer: 'An atomic unit.', mode: 'technical', timestamp: 'now' })
+    meeting.addAnswer({
+      question: 'What is a transaction?',
+      answer: 'An atomic unit.',
+      mode: 'technical',
+      timestamp: 'now',
+    })
     meeting.setSummary('Review consistency.')
     const snapshot = meeting.snapshot()
     expect(snapshot.detectedQuestions.map((entry) => entry.text)).toEqual(['What is a transaction?'])

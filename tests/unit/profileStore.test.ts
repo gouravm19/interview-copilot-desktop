@@ -24,12 +24,20 @@ describe('profile store', () => {
     const { instance, path } = await store()
     const initial = await instance.execute({ action: 'list' })
     expect(initial.prompts).toHaveLength(5)
-    const value = { name: 'Backend', targetRole: 'Engineer', resumeText: 'Built Java services\nReduced latency 30%', jobDescriptionText: 'Backend' }
+    const value = {
+      name: 'Backend',
+      targetRole: 'Engineer',
+      resumeText: 'Built Java services\nReduced latency 30%',
+      jobDescriptionText: 'Backend',
+    }
     const created = await instance.execute({ action: 'create-profile', value })
     const profile = created.profiles[0]
     expect(profile.extractedHighlights.techStack).toEqual(['Built Java services'])
     expect(profile.extractedHighlights.achievements).toEqual(['Reduced latency 30%'])
-    const edited = { ...value, extractedHighlights: { ...profile.extractedHighlights, achievements: ['Reviewed metric'] } }
+    const edited = {
+      ...value,
+      extractedHighlights: { ...profile.extractedHighlights, achievements: ['Reviewed metric'] },
+    }
     await instance.execute({ action: 'update-profile', id: profile.id, value: edited })
     await instance.execute({ action: 'set-active-profile', id: profile.id })
     const loaded = await new ProfileStore(path).execute({ action: 'list' })

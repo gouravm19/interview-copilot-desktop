@@ -2,7 +2,13 @@ import { writeFile } from 'node:fs/promises'
 import type { MeetingSession, SessionAnswer } from '../../src/types/ipc'
 
 export class MeetingSessionService {
-  private readonly data: MeetingSession = { transcriptEntries: [], qaHistory: [], userManualNotes: [], detectedQuestions: [], summary: '' }
+  private readonly data: MeetingSession = {
+    transcriptEntries: [],
+    qaHistory: [],
+    userManualNotes: [],
+    detectedQuestions: [],
+    summary: '',
+  }
 
   addTranscript(text: string): void {
     const entry = { text, timestamp: new Date().toISOString() }
@@ -38,7 +44,9 @@ export function formatMeeting(session: MeetingSession): string {
     section('Detected questions', session.detectedQuestions),
     section('Manual notes', session.userManualNotes),
     '## Questions and answers',
-    ...session.qaHistory.map((entry) => `### ${entry.timestamp}\n\n**Question:** ${entry.question}\n\n**Answer:**\n\n${entry.answer}`),
+    ...session.qaHistory.map(
+      (entry) => `### ${entry.timestamp}\n\n**Question:** ${entry.question}\n\n**Answer:**\n\n${entry.answer}`,
+    ),
     '',
   ].join('\n\n')
 }

@@ -1,7 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BrowserWindow } from 'electron'
 
-const mocks = vi.hoisted(() => ({ handle: vi.fn(), loadKeys: vi.fn(), instances: [] as Array<{ start: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn> }> }))
+const mocks = vi.hoisted(() => ({
+  handle: vi.fn(),
+  loadKeys: vi.fn(),
+  instances: [] as Array<{
+    start: ReturnType<typeof vi.fn>
+    send: ReturnType<typeof vi.fn>
+    stop: ReturnType<typeof vi.fn>
+  }>,
+}))
 vi.mock('electron', () => ({ ipcMain: { handle: mocks.handle } }))
 vi.mock('../../electron/services/keyVault', () => ({ loadProviderKeys: mocks.loadKeys }))
 vi.mock('../../electron/services/deepgramService', () => ({
@@ -9,7 +17,9 @@ vi.mock('../../electron/services/deepgramService', () => ({
     start = vi.fn()
     send = vi.fn()
     stop = vi.fn(async () => {})
-    constructor() { mocks.instances.push(this) }
+    constructor() {
+      mocks.instances.push(this)
+    }
   },
 }))
 
@@ -38,7 +48,12 @@ describe('transcription IPC', () => {
 
   it('does not open a connection if stop occurs while the key loads', async () => {
     let resolveKey: (value: { deepgramKey: string }) => void = () => {}
-    mocks.loadKeys.mockImplementation(() => new Promise((resolve) => { resolveKey = resolve }))
+    mocks.loadKeys.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveKey = resolve
+        }),
+    )
     const { registerTranscriptionHandlers } = await import('../../electron/ipc/transcriptionHandlers')
     const window = { isDestroyed: () => false, webContents: { send: vi.fn() } } as unknown as BrowserWindow
     registerTranscriptionHandlers(() => window)

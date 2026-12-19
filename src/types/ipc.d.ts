@@ -65,7 +65,7 @@ export type HotkeyAction = 'answer' | 'screenshot' | 'abort' | 'click-through' |
 export type HotkeyBindings = Record<HotkeyAction, string>
 
 export interface HotkeyEvent {
-  action: HotkeyAction | 'collapse'
+  action: HotkeyAction | 'collapse' | 'pause-audio' | 'lock-answer'
   enabled?: boolean
 }
 
@@ -81,7 +81,11 @@ export interface ScreenshotRequest {
   requestId: string
   mode: AnswerMode
   tier?: 'deep'
-  capture?: { kind: 'window'; sourceId: string } | { kind: 'clipboard' } | { kind: 'region'; imageDataUrl: string } | { kind: 'previous'; requestId: string }
+  capture?:
+    | { kind: 'window'; sourceId: string }
+    | { kind: 'clipboard' }
+    | { kind: 'region'; imageDataUrl: string }
+    | { kind: 'previous'; requestId: string }
 }
 
 export interface CaptureWindow {
@@ -121,8 +125,21 @@ export interface SettingsUpdate {
   deepgramApiKey?: string | null
 }
 
+export interface ProviderDiagnostic {
+  provider: 'Groq' | 'Gemini' | 'Deepgram'
+  ok: boolean
+  latencyMs?: number
+  status?: number
+  message: string
+}
+
 export type TranscriptEvent =
-  | { sessionId: string; type: 'status'; status: 'connecting' | 'connected' | 'reconnecting' | 'stopped' | 'error'; message?: string }
+  | {
+      sessionId: string
+      type: 'status'
+      status: 'connecting' | 'connected' | 'reconnecting' | 'stopped' | 'error'
+      message?: string
+    }
   | { sessionId: string; type: 'transcript'; text: string; isFinal: boolean; segmentStart?: number }
 
 export interface StreamChunk {
@@ -160,6 +177,7 @@ export interface CopilotApi {
   exportMeetingSession(format: 'md' | 'json'): Promise<boolean>
   abortStream(): Promise<void>
   saveSettings(settings: SettingsUpdate): Promise<void>
+  testProviders(): Promise<ProviderDiagnostic[]>
   loadResumeFile(): Promise<string | null>
   loadContext(kind: 'resume' | 'jobDescription'): Promise<string | null>
   exportSession(): Promise<boolean>

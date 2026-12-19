@@ -39,13 +39,16 @@ describe('system audio capture permission', () => {
       callback: (streams: Streams) => void,
     ) => void
     const callback = vi.fn()
-    handler({
-      frame: frame as DisplayMediaRequestHandlerHandlerRequest['frame'],
-      audioRequested: true,
-      videoRequested: true,
-      userGesture: true,
-      ...overrides,
-    }, callback)
+    handler(
+      {
+        frame: frame as DisplayMediaRequestHandlerHandlerRequest['frame'],
+        audioRequested: true,
+        videoRequested: true,
+        userGesture: true,
+        ...overrides,
+      },
+      callback,
+    )
     return callback
   }
 
@@ -58,10 +61,12 @@ describe('system audio capture permission', () => {
 
   it.skipIf(process.platform !== 'win32')('grants loopback for the active display', async () => {
     const callback = request()
-    await vi.waitFor(() => expect(callback).toHaveBeenCalledWith({
-      video: { display_id: '8' },
-      audio: 'loopback',
-    }))
+    await vi.waitFor(() =>
+      expect(callback).toHaveBeenCalledWith({
+        video: { display_id: '8' },
+        audio: 'loopback',
+      }),
+    )
   })
 
   it.skipIf(process.platform !== 'win32')('rejects when the active display disappears', async () => {
