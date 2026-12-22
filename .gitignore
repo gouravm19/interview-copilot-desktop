@@ -3,3 +3,8 @@
 *.log
 /out/
 out/renderer/assets/index-9UeEXU5m.css
+
+dist/
+out/
+release/
+test-artifacts/
