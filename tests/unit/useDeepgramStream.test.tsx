@@ -10,17 +10,19 @@ describe('Deepgram transcript hook', () => {
   const startTranscription = vi.fn(async (_id: string) => {})
   const stopTranscription = vi.fn(async (_id: string) => {})
   const sendAudioChunk = vi.fn(async (_id: string, _chunk: ArrayBuffer) => true)
+  const finalizeTranscription = vi.fn(async (_id: string) => {})
   beforeEach(() => {
     vi.useFakeTimers()
     startTranscription.mockClear()
     stopTranscription.mockClear()
     sendAudioChunk.mockClear()
+    finalizeTranscription.mockClear()
     useCopilotStore.setState({
       segments: [],
       interim: null,
       sttStatus: 'idle',
       autoAnswer: false,
-      fastAutoAnswer: false,
+      autoAnswerDelayMs: 1200,
       audioPaused: false,
     })
     Object.defineProperty(window, 'copilotAPI', {
@@ -29,6 +31,7 @@ describe('Deepgram transcript hook', () => {
         startTranscription,
         stopTranscription,
         sendAudioChunk,
+        finalizeTranscription,
         onTranscription: (callback: (event: TranscriptEvent) => void) => {
           listener = callback
           return () => {}
@@ -42,7 +45,30 @@ describe('Deepgram transcript hook', () => {
     vi.useRealTimers()
   })
 
-  it('auto-submits a detected question after 1.3 seconds when enabled', async () => {
+  it('Answer Now finalizes pending speech and sends only the final transcript', async () => {
+    const auto = vi.fn()
+    const { result } = renderHook(() => useDeepgramStream(auto, vi.fn(), 'system'))
+    await act(async () => {
+      await result.current.start()
+    })
+    const id = startTranscription.mock.calls[0][0]
+    act(() => {
+      listener({ sessionId: id, type: 'status', status: 'connected' })
+      listener({ sessionId: id, type: 'transcript', text: 'How does ca', isFinal: false, segmentStart: 1 })
+    })
+    await act(async () => {
+      await result.current.answerNow()
+    })
+    expect(finalizeTranscription).toHaveBeenCalledWith(id)
+    expect(auto).not.toHaveBeenCalled()
+    act(() => {
+      listener({ sessionId: id, type: 'transcript', text: 'How does caching work?', isFinal: true, segmentStart: 1 })
+      listener({ sessionId: id, type: 'finalize' })
+    })
+    expect(auto).toHaveBeenCalledExactlyOnceWith('How does caching work?', { manual: true })
+  })
+
+  it('waits longer for a short finalized question', async () => {
     const auto = vi.fn()
     const { result } = renderHook(() => useDeepgramStream(auto, vi.fn()))
     await act(async () => {
@@ -58,7 +84,7 @@ describe('Deepgram transcript hook', () => {
       listener({ sessionId: id, type: 'transcript', text: 'explain caching', isFinal: true })
     })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1299)
+      await vi.advanceTimersByTimeAsync(2199)
     })
     expect(auto).not.toHaveBeenCalled()
     await act(async () => {
@@ -83,16 +109,16 @@ describe('Deepgram transcript hook', () => {
       listener({ sessionId: id, type: 'transcript', text: 'Java 17 features.', isFinal: true })
     })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(auto).toHaveBeenCalledExactlyOnceWith('Java 17 features.')
     act(() => listener({ sessionId: id, type: 'transcript', text: 'Okay, great, thanks.', isFinal: true }))
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     act(() => listener({ sessionId: id, type: 'transcript', text: 'I am ready.', isFinal: true }))
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(auto).toHaveBeenCalledOnce()
   })
@@ -139,12 +165,12 @@ describe('Deepgram transcript hook', () => {
     expect(useCopilotStore.getState().segments).toEqual([])
     expect(useCopilotStore.getState().interim).toBeNull()
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(auto).not.toHaveBeenCalled()
     act(() => listener({ sessionId: id, type: 'transcript', text: 'What is caching?', isFinal: true }))
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(auto).toHaveBeenCalledOnce()
     expect(auto).toHaveBeenCalledWith('What is caching?')
@@ -166,17 +192,17 @@ describe('Deepgram transcript hook', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1500)
     })
-    expect(auto).toHaveBeenCalledExactlyOnceWith('explain transactions')
+    expect(auto).not.toHaveBeenCalled()
     act(() =>
       listener({ sessionId: id, type: 'transcript', text: 'explain transactions.', isFinal: true, segmentStart: 2 }),
     )
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1500)
+      await vi.advanceTimersByTimeAsync(2200)
     })
-    expect(auto).toHaveBeenCalledOnce()
+    expect(auto).toHaveBeenCalledExactlyOnceWith('explain transactions.')
   })
 
-  it('submits after 700ms in faster mode, and ignores a late final', async () => {
+  it('submits a complete final after the selected 1200ms pause', async () => {
     const auto = vi.fn()
     const { result } = renderHook(() => useDeepgramStream(auto, vi.fn()))
     await act(async () => {
@@ -185,24 +211,18 @@ describe('Deepgram transcript hook', () => {
     const id = startTranscription.mock.calls[0][0]
     act(() => {
       useCopilotStore.getState().setAutoAnswer(true)
-      useCopilotStore.getState().setFastAutoAnswer(true)
+      useCopilotStore.getState().setAutoAnswerDelayMs(1200)
       listener({ sessionId: id, type: 'status', status: 'connected' })
-      listener({ sessionId: id, type: 'transcript', text: 'How does caching work', isFinal: false, segmentStart: 2 })
+      listener({ sessionId: id, type: 'transcript', text: 'How does caching work', isFinal: true, segmentStart: 2 })
     })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(699)
+      await vi.advanceTimersByTimeAsync(1199)
     })
     expect(auto).not.toHaveBeenCalled()
     await act(async () => {
       await vi.advanceTimersByTimeAsync(1)
     })
     expect(auto).toHaveBeenCalledExactlyOnceWith('How does caching work')
-    act(() =>
-      listener({ sessionId: id, type: 'transcript', text: 'How does caching work?', isFinal: true, segmentStart: 2 }),
-    )
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
-    })
     expect(auto).toHaveBeenCalledOnce()
   })
 
@@ -260,24 +280,24 @@ describe('Deepgram transcript hook', () => {
       listener({ sessionId: id, type: 'transcript', text: 'Okay, great, thanks.', isFinal: true })
     })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(auto).not.toHaveBeenCalled()
     act(() => listener({ sessionId: id, type: 'transcript', text: 'How does caching work?', isFinal: true }))
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(auto).toHaveBeenCalledOnce()
     act(() => listener({ sessionId: id, type: 'transcript', text: 'How does caching work?', isFinal: true }))
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(auto).toHaveBeenCalledOnce()
     act(() =>
-      listener({ sessionId: id, type: 'transcript', text: 'Is Redis persistent', isFinal: false, segmentStart: 5 }),
+      listener({ sessionId: id, type: 'transcript', text: 'Is Redis persistent', isFinal: true, segmentStart: 5 }),
     )
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(auto).toHaveBeenCalledTimes(2)
     expect(auto).toHaveBeenLastCalledWith('Is Redis persistent')

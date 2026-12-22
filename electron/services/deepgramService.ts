@@ -1,12 +1,13 @@
-import type { TranscriptionLanguage, TranscriptEvent } from '../../src/types/ipc'
+import type { SpeechTiming, TranscriptionLanguage, TranscriptEvent } from '../../src/types/ipc'
 
-function deepgramUrl(language: TranscriptionLanguage): string {
+function deepgramUrl(language: TranscriptionLanguage, timing: SpeechTiming): string {
   const params = new URLSearchParams({
     model: 'nova-3',
     language: language === 'hi-en' ? 'multi' : language,
     smart_format: 'true',
     interim_results: 'true',
-    endpointing: '150',
+    endpointing: String(timing.endpointingMs),
+    utterance_end_ms: String(timing.utteranceEndMs),
   })
   if (language === 'hi-en') {
     params.append('language_hint', 'hi')
@@ -28,6 +29,7 @@ export class DeepgramStream {
   private readonly emit: (event: TranscriptEvent) => void
   private readonly createSocket: (url: string, protocols: string[]) => WebSocket
   private readonly language: TranscriptionLanguage
+  private readonly timing: SpeechTiming
 
   constructor(
     sessionId: string,
@@ -35,12 +37,14 @@ export class DeepgramStream {
     emit: (event: TranscriptEvent) => void,
     createSocket: (url: string, protocols: string[]) => WebSocket = (url, protocols) => new WebSocket(url, protocols),
     language: TranscriptionLanguage = 'en',
+    timing: SpeechTiming = { endpointingMs: 850, utteranceEndMs: 2000 },
   ) {
     this.sessionId = sessionId
     this.key = key
     this.emit = emit
     this.createSocket = createSocket
     this.language = language
+    this.timing = timing
   }
 
   start(): void {
@@ -52,7 +56,7 @@ export class DeepgramStream {
     if (this.stopping) return
     let socket: WebSocket
     try {
-      socket = this.createSocket(deepgramUrl(this.language), ['token', this.key])
+      socket = this.createSocket(deepgramUrl(this.language, this.timing), ['token', this.key])
     } catch {
       console.error('Unable to initialize Deepgram connection.')
       this.fail('Unable to initialize the transcription connection.')
@@ -95,6 +99,9 @@ export class DeepgramStream {
         const result = message as {
           type?: unknown
           is_final?: unknown
+          speech_final?: unknown
+          from_finalize?: unknown
+          last_word_end?: unknown
           start?: unknown
           channel?: { alternatives?: { transcript?: unknown }[] }
         }
@@ -109,8 +116,13 @@ export class DeepgramStream {
           }
           if (typeof result.start === 'number' && Number.isFinite(result.start) && result.start >= 0)
             transcript.segmentStart = result.start
+          if (result.speech_final === true) transcript.speechFinal = true
           this.emit(transcript)
         }
+        if (result.type === 'UtteranceEnd' && typeof result.last_word_end === 'number' && result.last_word_end >= 0)
+          this.emit({ sessionId: this.sessionId, type: 'utterance-end', lastWordEnd: result.last_word_end })
+        if (result.type === 'Results' && result.from_finalize === true)
+          this.emit({ sessionId: this.sessionId, type: 'finalize' })
       } catch (error) {
         console.error('Invalid transcription response.', error)
         this.emit({
@@ -155,6 +167,12 @@ export class DeepgramStream {
       throw new Error('Transcription is too slow to keep up with audio.')
     this.socket.send(chunk)
     return true
+  }
+
+  finalize(): void {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN || this.stopping)
+      throw new Error('Transcription is not connected.')
+    this.socket.send(JSON.stringify({ type: 'Finalize' }))
   }
 
   async stop(): Promise<void> {

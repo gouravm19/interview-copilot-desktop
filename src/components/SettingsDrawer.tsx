@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { X } from 'lucide-react'
 import type { HotkeyAction, HotkeyBindings, ProfileData, ProviderDiagnostic } from '../types/ipc'
 import { ProfileSettings } from './ProfileSettings'
+import { useCopilotStore } from '../store/useCopilotStore'
 
 interface Props {
   open: boolean
@@ -41,6 +42,15 @@ export function SettingsDrawer({
   const [hotkeys, setHotkeys] = useState<HotkeyBindings | null>(null)
   const [busy, setBusy] = useState(false)
   const [diagnostics, setDiagnostics] = useState<ProviderDiagnostic[] | null>(null)
+  const autoAnswerDelayMs = useCopilotStore((state) => state.autoAnswerDelayMs)
+  const answerLength = useCopilotStore((state) => state.answerLength)
+  const endpointingMs = useCopilotStore((state) => state.endpointingMs)
+  const utteranceEndMs = useCopilotStore((state) => state.utteranceEndMs)
+  const preferencesError = useCopilotStore((state) => state.preferencesError)
+  const setAutoAnswerDelayMs = useCopilotStore((state) => state.setAutoAnswerDelayMs)
+  const setAnswerLength = useCopilotStore((state) => state.setAnswerLength)
+  const setEndpointingMs = useCopilotStore((state) => state.setEndpointingMs)
+  const setUtteranceEndMs = useCopilotStore((state) => state.setUtteranceEndMs)
 
   useEffect(() => {
     if (!open) {
@@ -138,6 +148,72 @@ export function SettingsDrawer({
           {notice}
         </p>
       )}
+      <div className="settings-group">
+        <h3>SPEECH AND ANSWERS</h3>
+        {preferencesError && <p role="alert">{preferencesError}</p>}
+        <label>
+          Question wait
+          <select
+            value={autoAnswerDelayMs}
+            onChange={(event) => {
+              const value = Number(event.target.value)
+              if (value === 1200 || value === 2000 || value === 3000) setAutoAnswerDelayMs(value)
+            }}
+          >
+            <option value={1200}>Fast (1.2 seconds)</option>
+            <option value={2000}>Balanced (2.0 seconds)</option>
+            <option value={3000}>Patient (3.0 seconds)</option>
+          </select>
+        </label>
+        <label>
+          Answer length
+          <select
+            value={answerLength}
+            onChange={(event) => {
+              const value = event.target.value
+              if (value === 'short' || value === 'normal' || value === 'detailed') setAnswerLength(value)
+            }}
+          >
+            <option value="short">Short</option>
+            <option value="normal">Balanced</option>
+            <option value="detailed">Detailed</option>
+          </select>
+        </label>
+        <p className="settings-help">
+          Screenshot answers use a larger output budget than text answers. Longer answers may take longer, use more
+          quota, and reach provider rate limits sooner.
+        </p>
+        <label>
+          Deepgram endpointing
+          <select
+            value={endpointingMs}
+            onChange={(event) => {
+              const value = Number(event.target.value)
+              if (value === 700 || value === 850 || value === 1000) setEndpointingMs(value)
+            }}
+          >
+            <option value={700}>700 ms</option>
+            <option value={850}>850 ms</option>
+            <option value={1000}>1000 ms</option>
+          </select>
+        </label>
+        <label>
+          Deepgram utterance end
+          <select
+            value={utteranceEndMs}
+            onChange={(event) => {
+              const value = Number(event.target.value)
+              if (value === 1500 || value === 2000 || value === 3000 || value === 5000) setUtteranceEndMs(value)
+            }}
+          >
+            <option value={1500}>1500 ms</option>
+            <option value={2000}>2000 ms</option>
+            <option value={3000}>3000 ms</option>
+            <option value={5000}>5000 ms</option>
+          </select>
+        </label>
+        <p className="settings-help">Deepgram timing changes apply the next time audio starts.</p>
+      </div>
       <form onSubmit={(event) => void saveKeys(event)}>
         <h3>PROVIDER KEYS</h3>
         <p className="settings-help">

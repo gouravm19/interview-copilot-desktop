@@ -13,6 +13,7 @@ interface Props {
   onStartAudio(): void
   onStopAudio(): void
   onClearTranscript(): void
+  onAnswerNow(): void
 }
 
 export function LiveTranscriptBar(props: Props) {
@@ -20,8 +21,9 @@ export function LiveTranscriptBar(props: Props) {
   const interim = useCopilotStore((state) => state.interim)
   const autoAnswer = useCopilotStore((state) => state.autoAnswer)
   const setAutoAnswer = useCopilotStore((state) => state.setAutoAnswer)
-  const fastAutoAnswer = useCopilotStore((state) => state.fastAutoAnswer)
-  const setFastAutoAnswer = useCopilotStore((state) => state.setFastAutoAnswer)
+  const autoAnswerDelayMs = useCopilotStore((state) => state.autoAnswerDelayMs)
+  const setAutoAnswerDelayMs = useCopilotStore((state) => state.setAutoAnswerDelayMs)
+  const preferencesError = useCopilotStore((state) => state.preferencesError)
   const transcript = segments.map((segment) => segment.text).join(' ')
 
   return (
@@ -84,19 +86,28 @@ export function LiveTranscriptBar(props: Props) {
             checked={autoAnswer}
             onChange={(event) => setAutoAnswer(event.target.checked)}
           />{' '}
-          Auto-answer detected questions and short topics after {fastAutoAnswer ? '0.7' : '1.3'}s without transcript
-          changes
+          Auto-answer detected questions and short topics after {autoAnswerDelayMs / 1000}s without transcript changes
         </label>
         <label title="Applies on the next transcript change. Shorter pauses may submit incomplete questions.">
-          <input
-            type="checkbox"
-            checked={fastAutoAnswer}
-            onChange={(event) => setFastAutoAnswer(event.target.checked)}
-          />{' '}
-          Faster auto-answer (may cut questions short)
+          Answer pause
+          <select
+            aria-label="Auto-answer pause"
+            value={autoAnswerDelayMs}
+            onChange={(event) => {
+              const value = Number(event.target.value)
+              if (value === 1200 || value === 2000 || value === 3000) setAutoAnswerDelayMs(value)
+            }}
+          >
+            <option value={1200}>Fast (1.2 seconds)</option>
+            <option value={2000}>Balanced (2.0 seconds)</option>
+            <option value={3000}>Patient (3.0 seconds)</option>
+          </select>
         </label>
         <button disabled={!transcript} onClick={() => props.onQuestion(transcript)}>
           Use transcript
+        </button>
+        <button type="button" disabled={!props.audioActive || (!transcript && !interim)} onClick={props.onAnswerNow}>
+          Answer Now
         </button>
         <button
           disabled={!transcript && !interim}
@@ -106,6 +117,7 @@ export function LiveTranscriptBar(props: Props) {
           Clear transcript
         </button>
       </div>
+      {preferencesError && <p role="alert">{preferencesError}</p>}
       <form
         className="question-input"
         onSubmit={(event) => {

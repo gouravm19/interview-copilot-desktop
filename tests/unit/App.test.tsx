@@ -14,10 +14,10 @@ import type {
   TranscriptEvent,
 } from '../../src/types/ipc'
 
-const audioMocks = vi.hoisted(() => ({ start: vi.fn() }))
+const audioMocks = vi.hoisted(() => ({ start: vi.fn(), active: false }))
 vi.mock('../../src/hooks/useSystemAudio', () => ({
   useSystemAudio: (options: { startTranscription(): Promise<void> }) => ({
-    active: false,
+    active: audioMocks.active,
     pending: false,
     setPaused: vi.fn(),
     start: (source: string) => {
@@ -51,14 +51,17 @@ describe('overlay workspace', () => {
   beforeEach(() => {
     vi.stubGlobal('React', React)
     vi.clearAllMocks()
+    audioMocks.active = false
     transcriptListeners = new Set()
     transcript = (event) => transcriptListeners.forEach((listener) => listener(event))
     useCopilotStore.setState({
       segments: [],
+      contextSegments: [],
       interim: null,
       sttStatus: 'idle',
       autoAnswer: false,
-      fastAutoAnswer: false,
+      autoAnswerDelayMs: 1200,
+      answerLength: 'normal',
       audioPaused: false,
       answerHistory: [],
     })
@@ -145,9 +148,11 @@ describe('overlay workspace', () => {
       })
     })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
-    expect(startTextStream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ question: 'What is caching?' }))
+    expect(startTextStream).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ question: 'What is caching?', answerLength: 'normal' }),
+    )
   })
 
   it('disables automatic answers for combined audio and permits enabling them again for microphone', async () => {
@@ -163,6 +168,26 @@ describe('overlay workspace', () => {
     expect(autoAnswer.disabled).toBe(false)
     fireEvent.click(autoAnswer)
     expect(autoAnswer.checked).toBe(true)
+  })
+
+  it('answers finalized combined-audio speech manually even when Auto-Q is disabled', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Meeting Notes' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Live Q&A' }))
+    fireEvent.change(screen.getByLabelText('Audio source'), { target: { value: 'combined' } })
+    await act(async () => {
+      fireEvent.click(screen.getAllByRole('button', { name: 'Start audio' })[0])
+      audioMocks.active = true
+    })
+    const sessionId = startTranscription.mock.calls[0][0]
+    act(() => {
+      transcript({ sessionId, type: 'status', status: 'connected' })
+      transcript({ sessionId, type: 'transcript', text: 'How does caching work?', isFinal: true })
+    })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Answer Now' })))
+    expect(startTextStream).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ question: 'How does caching work?' }),
+    )
   })
 
   it('switches context and preserves original and shortened answers across rewrites', async () => {
@@ -258,6 +283,72 @@ describe('overlay workspace', () => {
     })
   })
 
+  it('continues a truncated text answer only on request and keeps partial text after failure', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask question' }))
+    fireEvent.change(screen.getByLabelText('Quick question'), { target: { value: 'Explain caching' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await waitFor(() => expect(startTextStream).toHaveBeenCalledOnce())
+    const first = startTextStream.mock.calls[0][0] as { requestId: string }
+    act(() => {
+      chunk({ requestId: first.requestId, text: 'Partial answer', ttftMs: 1 })
+      chunk({ requestId: first.requestId, text: '', ttftMs: null, outputLimited: true })
+      done({ requestId: first.requestId, status: 'completed' })
+    })
+    expect(startTextStream).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue answer' }))
+    await waitFor(() => expect(startTextStream).toHaveBeenCalledTimes(2))
+    const second = startTextStream.mock.calls[1][0] as { requestId: string }
+    expect(startTextStream.mock.calls[1][0]).toMatchObject({
+      question: 'Explain caching',
+      continuation: 'Partial answer',
+    })
+    act(() => {
+      chunk({ requestId: second.requestId, text: 'More details', ttftMs: 1 })
+      done({ requestId: second.requestId, status: 'error', error: 'Quota exhausted' })
+    })
+    expect(screen.getByText('Partial answer')).toBeTruthy()
+    expect(screen.getByText('More details')).toBeTruthy()
+    expect(useCopilotStore.getState().answerHistory[0].answer).toBe('Partial answer\n\nMore details')
+    expect(screen.getByRole('button', { name: 'Continue answer' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue answer' }))
+    await waitFor(() => expect(startTextStream).toHaveBeenCalledTimes(3))
+    const third = startTextStream.mock.calls[2][0] as { requestId: string }
+    expect(startTextStream.mock.calls[2][0]).toMatchObject({ continuation: 'Partial answer\n\nMore details' })
+    act(() => {
+      chunk({ requestId: third.requestId, text: 'Final detail', ttftMs: 1 })
+      done({ requestId: third.requestId, status: 'completed' })
+    })
+    expect(screen.getByText('Final detail')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Continue answer' })).toBeNull()
+  })
+
+  it('resends a truncated screenshot only after clicking Continue answer', async () => {
+    render(<App />)
+    act(() => hotkey({ action: 'screenshot' }))
+    await waitFor(() => expect(analyzeScreenshot).toHaveBeenCalledOnce())
+    const first = analyzeScreenshot.mock.calls[0][0] as { requestId: string }
+    act(() => {
+      chunk({ requestId: first.requestId, text: 'Partial solution', ttftMs: 1 })
+      chunk({ requestId: first.requestId, text: '', ttftMs: null, outputLimited: true })
+      done({ requestId: first.requestId, status: 'completed' })
+    })
+    expect(analyzeScreenshot).toHaveBeenCalledOnce()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue answer' }))
+    await waitFor(() => expect(analyzeScreenshot).toHaveBeenCalledTimes(2))
+    expect(analyzeScreenshot.mock.calls[1][0]).toMatchObject({
+      capture: { kind: 'previous', requestId: first.requestId },
+      continuation: 'Partial solution',
+    })
+    const second = analyzeScreenshot.mock.calls[1][0] as { requestId: string }
+    act(() => {
+      chunk({ requestId: second.requestId, text: 'Full solution', ttftMs: 1, replace: true })
+      done({ requestId: second.requestId, status: 'completed' })
+    })
+    expect(screen.getByText('Partial solution')).toBeTruthy()
+    expect(screen.getByText('Full solution')).toBeTruthy()
+  })
+
   it('cancels a cleared streaming answer and ignores its late events', async () => {
     render(<App />)
     act(() => hotkey({ action: 'screenshot' }))
@@ -273,6 +364,79 @@ describe('overlay workspace', () => {
     expect(screen.queryByText('Partial screenshot answer')).toBeNull()
     expect(screen.queryByText('Late answer')).toBeNull()
     expect(useCopilotStore.getState().answerHistory).toHaveLength(0)
+  })
+
+  it('displays a reduced-context warning only for the active request', async () => {
+    render(<App />)
+    act(() => hotkey({ action: 'screenshot' }))
+    await waitFor(() => expect(analyzeScreenshot).toHaveBeenCalledOnce())
+    const request = analyzeScreenshot.mock.calls[0][0] as { requestId: string }
+    act(() => {
+      chunk({ requestId: 'stale', text: '', ttftMs: null, notice: 'Stale warning' })
+      chunk({ requestId: request.requestId, text: '', ttftMs: null, notice: 'Previous answers were shortened.' })
+    })
+    expect(screen.queryByText('Stale warning')).toBeNull()
+    expect(screen.getAllByText('Previous answers were shortened.').length).toBeGreaterThan(0)
+    act(() => {
+      chunk({ requestId: request.requestId, text: 'Answer', ttftMs: 1 })
+      done({ requestId: request.requestId, status: 'completed' })
+      hotkey({ action: 'screenshot' })
+    })
+    expect(screen.getAllByText('Previous answers were shortened.').length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss context warning' }))
+    expect(screen.queryByText('Previous answers were shortened.')).toBeNull()
+  })
+
+  it('correlates the fallback badge with the answer and restores it from history', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask question' }))
+    fireEvent.change(screen.getByLabelText('Quick question'), { target: { value: 'Explain caching' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await waitFor(() => expect(startTextStream).toHaveBeenCalledOnce())
+    const first = startTextStream.mock.calls[0][0] as { requestId: string }
+    act(() => {
+      chunk({ requestId: 'stale', text: '', ttftMs: null, fallback: 'groq-fast' })
+      chunk({ requestId: first.requestId, text: '', ttftMs: null, fallback: 'groq-fast' })
+      chunk({ requestId: first.requestId, text: 'Fallback answer', ttftMs: 1 })
+      done({ requestId: first.requestId, status: 'completed' })
+    })
+    expect(screen.getByText('Groq Fast fallback')).toBeTruthy()
+    act(() => hotkey({ action: 'screenshot' }))
+    await waitFor(() => expect(analyzeScreenshot).toHaveBeenCalledOnce())
+    const second = analyzeScreenshot.mock.calls[0][0] as { requestId: string }
+    expect(screen.getByText('Groq Fast fallback')).toBeTruthy()
+    act(() => {
+      chunk({ requestId: second.requestId, text: 'Second answer', ttftMs: 1 })
+      done({ requestId: second.requestId, status: 'completed' })
+    })
+    expect(screen.queryByText('Groq Fast fallback')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Prev' }))
+    expect(screen.getByText('Fallback answer')).toBeTruthy()
+    expect(screen.getByText('Groq Fast fallback')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Next' }))
+    expect(screen.queryByText('Groq Fast fallback')).toBeNull()
+  })
+
+  it('shows the active recovery while waiting and labels the resulting answer', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask question' }))
+    fireEvent.change(screen.getByLabelText('Quick question'), { target: { value: 'Explain caching' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await waitFor(() => expect(startTextStream).toHaveBeenCalledOnce())
+    const request = startTextStream.mock.calls[0][0] as { requestId: string }
+    act(() => chunk({ requestId: 'stale', text: '', ttftMs: null, fallback: 'gemini-fallback' }))
+    expect(screen.queryByText('Trying Gemini fallback')).toBeNull()
+    act(() => chunk({ requestId: request.requestId, text: '', ttftMs: null, fallback: 'groq-fast-recovery' }))
+    expect(screen.getByText('Trying Groq Fast recovery')).toBeTruthy()
+    act(() => chunk({ requestId: request.requestId, text: '', ttftMs: null, fallback: 'gemini-fallback' }))
+    expect(screen.getByText('Trying Gemini fallback')).toBeTruthy()
+    act(() => {
+      chunk({ requestId: request.requestId, text: 'Recovered answer', ttftMs: 1 })
+      done({ requestId: request.requestId, status: 'completed' })
+    })
+    expect(screen.queryByText('Trying Gemini fallback')).toBeNull()
+    expect(screen.getByText('Gemini fallback')).toBeTruthy()
+    expect(useCopilotStore.getState().answerHistory[0].fallback).toBe('gemini-fallback')
   })
 
   it('reports a cancellation failure after clearing the displayed answer', async () => {
@@ -300,7 +464,7 @@ describe('overlay workspace', () => {
       transcript({ sessionId, type: 'status', status: 'connected' })
       transcript({ sessionId, type: 'transcript', text: 'What is caching?', isFinal: true })
     })
-    await act(async () => vi.advanceTimersByTimeAsync(1300))
+    await act(async () => vi.advanceTimersByTimeAsync(2200))
     act(() => transcript({ sessionId, type: 'transcript', text: 'Extra words', isFinal: false }))
     fireEvent.click(screen.getByRole('button', { name: 'Clear speech transcript' }))
     expect(useCopilotStore.getState().segments).toEqual([])
@@ -312,8 +476,215 @@ describe('overlay workspace', () => {
     await act(async () => vi.advanceTimersByTimeAsync(1500))
     expect(startTextStream).not.toHaveBeenCalled()
     act(() => transcript({ sessionId, type: 'transcript', text: 'What is Redis?', isFinal: true }))
-    await act(async () => vi.advanceTimersByTimeAsync(1300))
+    await act(async () => vi.advanceTimersByTimeAsync(2200))
     expect(startTextStream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ question: 'What is Redis?' }))
+  })
+
+  it('prioritizes a substantive system-audio question and preserves the interrupted answer', async () => {
+    useCopilotStore.setState({ autoAnswer: true, autoAnswerDelayMs: 1200 })
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Meeting Notes' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Live Q&A' }))
+    fireEvent.change(screen.getByLabelText('Audio source'), { target: { value: 'system' } })
+    await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'Start audio' })[0]))
+    act(() => hotkey({ action: 'screenshot' }))
+    await waitFor(() => expect(analyzeScreenshot).toHaveBeenCalledOnce())
+    const screenshot = analyzeScreenshot.mock.calls[0][0] as { requestId: string }
+    const sessionId = startTranscription.mock.calls[0][0]
+    act(() => chunk({ requestId: screenshot.requestId, text: 'Partial screenshot solution', ttftMs: 1 }))
+    vi.useFakeTimers()
+    act(() => {
+      transcript({ sessionId, type: 'status', status: 'connected' })
+      transcript({ sessionId, type: 'transcript', text: 'Okay, thanks.', isFinal: true })
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(2200))
+    expect(startTextStream).not.toHaveBeenCalled()
+    act(() => transcript({ sessionId, type: 'transcript', text: 'How does', isFinal: false, segmentStart: 2 }))
+    await act(async () => vi.advanceTimersByTimeAsync(400))
+    act(() =>
+      transcript({
+        sessionId,
+        type: 'transcript',
+        text: 'How does caching work in practice?',
+        isFinal: true,
+        segmentStart: 2,
+      }),
+    )
+    await act(async () => vi.advanceTimersByTimeAsync(1199))
+    expect(startTextStream).not.toHaveBeenCalled()
+    await act(async () => vi.advanceTimersByTimeAsync(1))
+    expect(startTextStream).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ question: 'How does caching work in practice?' }),
+    )
+    expect(screen.getByText('Partial screenshot solution')).toBeTruthy()
+    expect(useCopilotStore.getState().answerHistory).toEqual([
+      expect.objectContaining({ id: screenshot.requestId, answer: 'Partial screenshot solution', interrupted: true }),
+    ])
+    const next = startTextStream.mock.calls[0][0] as { requestId: string }
+    act(() => {
+      chunk({ requestId: screenshot.requestId, text: 'stale text', ttftMs: null })
+      done({ requestId: screenshot.requestId, status: 'cancelled' })
+      chunk({ requestId: next.requestId, text: 'New answer', ttftMs: 1 })
+      done({ requestId: next.requestId, status: 'completed' })
+    })
+    expect(screen.queryByText('stale text')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Prev' }))
+    expect(screen.getByText('Partial screenshot solution')).toBeTruthy()
+    expect(screen.getByText('INTERRUPTED')).toBeTruthy()
+  })
+
+  it('replaces an in-flight answer for a late continuation and keeps the partial answer', async () => {
+    useCopilotStore.setState({ autoAnswer: true, autoAnswerDelayMs: 1200 })
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Meeting Notes' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Live Q&A' }))
+    fireEvent.change(screen.getByLabelText('Audio source'), { target: { value: 'system' } })
+    await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'Start audio' })[0]))
+    const sessionId = startTranscription.mock.calls[0][0]
+    vi.useFakeTimers()
+    act(() => {
+      transcript({ sessionId, type: 'status', status: 'connected' })
+      transcript({ sessionId, type: 'transcript', text: 'Explain how caching works', isFinal: true, segmentStart: 0 })
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(1200))
+    expect(startTextStream).toHaveBeenCalledOnce()
+    const first = startTextStream.mock.calls[0][0] as { requestId: string }
+    act(() => {
+      chunk({ requestId: first.requestId, text: 'Partial explanation', ttftMs: 1 })
+      transcript({ sessionId, type: 'transcript', text: 'and what are the tradeoffs?', isFinal: true, segmentStart: 1 })
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(1200))
+    expect(startTextStream).toHaveBeenCalledTimes(2)
+    expect(startTextStream).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        question: 'Explain how caching works and what are the tradeoffs?',
+      }),
+    )
+    expect(startTextStream.mock.calls[1][0]).not.toHaveProperty('transcriptContext')
+    expect(useCopilotStore.getState().answerHistory).toContainEqual(
+      expect.objectContaining({ id: first.requestId, answer: 'Partial explanation', interrupted: true }),
+    )
+  })
+
+  it('does not interrupt a current answer for a microphone question', async () => {
+    useCopilotStore.setState({ autoAnswer: true })
+    render(<App />)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Start audio' })))
+    act(() => hotkey({ action: 'screenshot' }))
+    await waitFor(() => expect(analyzeScreenshot).toHaveBeenCalledOnce())
+    const sessionId = startTranscription.mock.calls[0][0]
+    vi.useFakeTimers()
+    act(() => {
+      transcript({ sessionId, type: 'status', status: 'connected' })
+      transcript({ sessionId, type: 'transcript', text: 'How does caching work in practice?', isFinal: true })
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(2200))
+    expect(startTextStream).not.toHaveBeenCalled()
+    expect(screen.getByText('New question detected: How does caching work in practice?')).toBeTruthy()
+  })
+
+  it('queues a system question if interruption cannot be initialized', async () => {
+    useCopilotStore.setState({ autoAnswer: true })
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Meeting Notes' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Live Q&A' }))
+    fireEvent.change(screen.getByLabelText('Audio source'), { target: { value: 'system' } })
+    await act(async () => fireEvent.click(screen.getAllByRole('button', { name: 'Start audio' })[0]))
+    act(() => hotkey({ action: 'screenshot' }))
+    await waitFor(() => expect(analyzeScreenshot).toHaveBeenCalledOnce())
+    const screenshot = analyzeScreenshot.mock.calls[0][0] as { requestId: string }
+    act(() => chunk({ requestId: screenshot.requestId, text: 'Partial answer', ttftMs: 1 }))
+    vi.mocked(crypto.randomUUID).mockImplementationOnce(() => {
+      throw new Error('Random ID unavailable')
+    })
+    const sessionId = startTranscription.mock.calls[0][0]
+    vi.useFakeTimers()
+    act(() => {
+      transcript({ sessionId, type: 'status', status: 'connected' })
+      transcript({ sessionId, type: 'transcript', text: 'How does caching work in practice?', isFinal: true })
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(2200))
+    expect(startTextStream).not.toHaveBeenCalled()
+    expect(screen.getByText('New question detected: How does caching work in practice?')).toBeTruthy()
+    expect(useCopilotStore.getState().answerHistory).toHaveLength(0)
+    act(() => done({ requestId: screenshot.requestId, status: 'completed' }))
+    expect(useCopilotStore.getState().answerHistory).toEqual([
+      expect.objectContaining({ id: screenshot.requestId, answer: 'Partial answer' }),
+    ])
+    expect(startTextStream).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the first five queued speech questions in order and warns about overflow', async () => {
+    useCopilotStore.setState({ autoAnswer: true })
+    render(<App />)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Start audio' })))
+    act(() => hotkey({ action: 'screenshot' }))
+    await waitFor(() => expect(analyzeScreenshot).toHaveBeenCalledOnce())
+    const screenshot = analyzeScreenshot.mock.calls[0][0] as { requestId: string }
+    const sessionId = startTranscription.mock.calls[0][0]
+    vi.useFakeTimers()
+    act(() => transcript({ sessionId, type: 'status', status: 'connected' }))
+    const questions = ['one', 'two', 'three', 'four', 'five', 'six'].map((name) => `Explain topic ${name}?`)
+    for (const text of questions) {
+      act(() => transcript({ sessionId, type: 'transcript', text, isFinal: true }))
+      await act(async () => vi.advanceTimersByTimeAsync(2200))
+    }
+    expect(screen.getByText('New question detected: Explain topic one? (5 queued)')).toBeTruthy()
+    expect(screen.getAllByText('Speech question not queued (limit 5): Explain topic six?').length).toBeGreaterThan(0)
+    act(() => {
+      chunk({ requestId: screenshot.requestId, text: 'Screenshot answer', ttftMs: 1 })
+      done({ requestId: screenshot.requestId, status: 'completed' })
+    })
+    for (let index = 0; index < 5; index++) {
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(startTextStream).toHaveBeenCalledTimes(index + 1)
+      const request = startTextStream.mock.calls[index][0] as { requestId: string; question: string }
+      expect(request.question).toBe(questions[index])
+      act(() => {
+        chunk({ requestId: request.requestId, text: `Answer ${index}`, ttftMs: 1 })
+        done({ requestId: request.requestId, status: 'completed' })
+      })
+    }
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(startTextStream).toHaveBeenCalledTimes(5)
+    expect(screen.getAllByText('Speech question not queued (limit 5): Explain topic six?').length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss queue warning' }))
+    expect(screen.queryByText('Speech question not queued (limit 5): Explain topic six?')).toBeNull()
+  })
+
+  it('retains a queued question when its request cannot be initialized', async () => {
+    useCopilotStore.setState({ autoAnswer: true })
+    render(<App />)
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Start audio' })))
+    act(() => hotkey({ action: 'screenshot' }))
+    await waitFor(() => expect(analyzeScreenshot).toHaveBeenCalledOnce())
+    const screenshot = analyzeScreenshot.mock.calls[0][0] as { requestId: string }
+    const sessionId = startTranscription.mock.calls[0][0]
+    vi.useFakeTimers()
+    act(() => {
+      transcript({ sessionId, type: 'status', status: 'connected' })
+      transcript({ sessionId, type: 'transcript', text: 'What is caching?', isFinal: true })
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(2200))
+    vi.mocked(crypto.randomUUID).mockImplementationOnce(() => {
+      throw new Error('UUID unavailable')
+    })
+    act(() => {
+      chunk({ requestId: screenshot.requestId, text: 'Screenshot answer', ttftMs: 1 })
+      done({ requestId: screenshot.requestId, status: 'completed' })
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(startTextStream).not.toHaveBeenCalled()
+    expect(screen.getByText('New question detected: What is caching?')).toBeTruthy()
+    expect(screen.getAllByText('Unable to start the AI request: UUID unavailable').length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByRole('button', { name: 'Answer This' }))
+    expect(startTextStream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ question: 'What is caching?' }))
   })
 
   it('starts an AI request automatically after speech stops changing', async () => {
@@ -331,10 +702,10 @@ describe('overlay workspace', () => {
     const id = startTranscription.mock.calls[0][0]
     act(() => {
       transcript({ sessionId: id, type: 'status', status: 'connected' })
-      transcript({ sessionId: id, type: 'transcript', text: 'Explain caching', isFinal: false, segmentStart: 1 })
+      transcript({ sessionId: id, type: 'transcript', text: 'Explain caching', isFinal: true, segmentStart: 1 })
     })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1299)
+      await vi.advanceTimersByTimeAsync(2199)
     })
     expect(startTextStream).not.toHaveBeenCalled()
     await act(async () => {
@@ -344,10 +715,10 @@ describe('overlay workspace', () => {
     expect(startTextStream).toHaveBeenCalledWith(expect.objectContaining({ question: 'Explain caching' }))
     expect(screen.getByRole('button', { name: 'Collapse to bar' })).toBeTruthy()
     act(() =>
-      transcript({ sessionId: id, type: 'transcript', text: 'Is Redis persistent', isFinal: false, segmentStart: 2 }),
+      transcript({ sessionId: id, type: 'transcript', text: 'Is Redis persistent', isFinal: true, segmentStart: 2 }),
     )
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(startTextStream).toHaveBeenCalledOnce()
     expect(screen.getByText(/New question detected: Is Redis persistent/)).toBeTruthy()
@@ -369,7 +740,7 @@ describe('overlay workspace', () => {
       transcript({ sessionId: id, type: 'transcript', text: 'Java 17 features.', isFinal: true })
     })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(startTextStream).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ question: 'Java 17 features.' }))
   })
@@ -394,13 +765,13 @@ describe('overlay workspace', () => {
     await waitFor(() => expect(screen.queryByText('Quick answer.')).toBeNull())
   })
 
-  it('starts a fast auto-answer from a detected question after 700ms', async () => {
+  it('starts an auto-answer after the selected 1200ms pause', async () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Meeting Notes' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Live Q&A' }))
     fireEvent.change(screen.getByLabelText('Audio source'), { target: { value: 'system' } })
     fireEvent.click(screen.getByRole('checkbox', { name: /Auto-answer detected/ }))
-    fireEvent.click(screen.getByRole('checkbox', { name: /Faster auto-answer/ }))
+    fireEvent.change(screen.getByLabelText('Auto-answer pause'), { target: { value: '1200' } })
     vi.useFakeTimers()
     await act(async () => {
       fireEvent.click(screen.getAllByRole('button', { name: 'Start audio' })[0])
@@ -408,10 +779,10 @@ describe('overlay workspace', () => {
     const id = startTranscription.mock.calls[0][0]
     act(() => {
       transcript({ sessionId: id, type: 'status', status: 'connected' })
-      transcript({ sessionId: id, type: 'transcript', text: 'How does caching work', isFinal: false, segmentStart: 1 })
+      transcript({ sessionId: id, type: 'transcript', text: 'How does caching work', isFinal: true, segmentStart: 1 })
     })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(699)
+      await vi.advanceTimersByTimeAsync(1199)
     })
     expect(startTextStream).not.toHaveBeenCalled()
     await act(async () => {
@@ -538,7 +909,7 @@ describe('overlay workspace', () => {
       transcript({ sessionId: id, type: 'transcript', text: 'What is caching?', isFinal: true })
     })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     const first = startTextStream.mock.calls[0][0] as { requestId: string }
     act(() => {
@@ -547,7 +918,7 @@ describe('overlay workspace', () => {
     })
     act(() => transcript({ sessionId: id, type: 'transcript', text: 'What is Redis?', isFinal: true }))
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(startTextStream).toHaveBeenCalledTimes(2)
     expect(startTextStream.mock.calls[1][0]).toMatchObject({
@@ -573,13 +944,13 @@ describe('overlay workspace', () => {
       transcript({ sessionId, type: 'transcript', text: 'What is the complexity?', isFinal: true })
     })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     act(() => {
       transcript({ sessionId, type: 'transcript', text: 'Can you explain the edge cases?', isFinal: true })
     })
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(1300)
+      await vi.advanceTimersByTimeAsync(2200)
     })
     expect(startTextStream).not.toHaveBeenCalled()
     act(() => {

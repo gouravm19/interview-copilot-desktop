@@ -45,6 +45,9 @@ interface Props {
   hasShort: boolean
   showShort: boolean
   canDeepen: boolean
+  outputLimited: boolean
+  canContinue: boolean
+  onContinue(): void
 }
 
 export function AnswerStreamPanel(props: Props) {
@@ -123,6 +126,15 @@ export function AnswerStreamPanel(props: Props) {
           <button onClick={props.onDeepen} disabled={!props.canDeepen}>
             📐 Deepen Trade-offs
           </button>
+          {props.outputLimited && (
+            <button
+              onClick={props.onContinue}
+              disabled={!props.canContinue}
+              title="Makes another provider request; screenshot answers resend the image."
+            >
+              Continue answer
+            </button>
+          )}
           <button onClick={props.onToggle} disabled={!props.hasShort}>
             {props.showShort ? 'Show Original' : 'Show Short'}
           </button>

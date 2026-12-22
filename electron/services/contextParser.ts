@@ -9,7 +9,7 @@ export interface InterviewContext {
 }
 
 const instructions: Record<AnswerMode, string> = {
-  concise: 'Give 2-3 short, natural spoken points that directly answer the question.',
+  concise: 'Start with 2-3 short, natural spoken points, then provide relevant explanation and examples as requested.',
   star: 'Structure the answer as Situation, Task, Action, and Result using only supported candidate experience.',
   technical: 'Explain architecture, trade-offs, complexity, and relevant edge cases.',
   coding:

@@ -2,6 +2,15 @@ export type AnswerMode = 'concise' | 'star' | 'technical' | 'coding'
 export type ModelTier = 'fast' | 'smart' | 'deep'
 export type HudState = 'pill' | 'expanded' | 'drawer'
 export type TranscriptionLanguage = 'en' | 'multi' | 'hi-en' | 'es' | 'de' | 'fr'
+export type AutoAnswerDelay = 1200 | 2000 | 3000
+export type AnswerLength = 'short' | 'normal' | 'detailed'
+export type DeepgramEndpointing = 700 | 850 | 1000
+export type DeepgramUtteranceEnd = 1500 | 2000 | 3000 | 5000
+
+export interface SpeechTiming {
+  endpointingMs: DeepgramEndpointing
+  utteranceEndMs: DeepgramUtteranceEnd
+}
 
 export interface ExtractedHighlights {
   techStack: string[]
@@ -75,13 +84,18 @@ export interface TextStreamRequest {
   mode: AnswerMode
   ultraFast: boolean
   tier?: ModelTier
+  answerLength?: AnswerLength
   contextTurns?: Array<{ question: string; answer: string }>
+  transcriptContext?: string
+  continuation?: string
 }
 
 export interface ScreenshotRequest {
   requestId: string
   mode: AnswerMode
   tier?: 'deep'
+  answerLength?: AnswerLength
+  continuation?: string
   capture?:
     | { kind: 'window'; sourceId: string }
     | { kind: 'clipboard' }
@@ -141,14 +155,28 @@ export type TranscriptEvent =
       status: 'connecting' | 'connected' | 'reconnecting' | 'stopped' | 'error'
       message?: string
     }
-  | { sessionId: string; type: 'transcript'; text: string; isFinal: boolean; segmentStart?: number }
+  | {
+      sessionId: string
+      type: 'transcript'
+      text: string
+      isFinal: boolean
+      speechFinal?: boolean
+      segmentStart?: number
+    }
+  | { sessionId: string; type: 'utterance-end'; lastWordEnd: number }
+  | { sessionId: string; type: 'finalize' }
 
 export interface StreamChunk {
   requestId: string
   text: string
   ttftMs: number | null
   replace?: boolean
+  notice?: string
+  fallback?: StreamFallback
+  outputLimited?: boolean
 }
+
+export type StreamFallback = 'groq-fast' | 'groq-fast-recovery' | 'gemini-fallback'
 
 export interface StreamDone {
   requestId: string
@@ -184,7 +212,8 @@ export interface CopilotApi {
   exportSession(): Promise<boolean>
   manageProfiles(command: ProfileCommand): Promise<ProfileData>
   importProfileDocument(): Promise<string | null>
-  startTranscription(sessionId: string, language?: TranscriptionLanguage): Promise<void>
+  startTranscription(sessionId: string, language?: TranscriptionLanguage, timing?: SpeechTiming): Promise<void>
+  finalizeTranscription(sessionId: string): Promise<void>
   sendAudioChunk(sessionId: string, chunk: ArrayBuffer): Promise<boolean>
   stopTranscription(sessionId: string): Promise<void>
   onTranscription(callback: (event: TranscriptEvent) => void): () => void

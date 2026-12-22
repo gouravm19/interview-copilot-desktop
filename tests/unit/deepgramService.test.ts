@@ -38,7 +38,7 @@ describe('Deepgram stream', () => {
     const stream = new DeepgramStream('session', 'secret', (event) => events.push(event), create)
     stream.start()
     expect(create).toHaveBeenCalledWith(
-      'wss://api.deepgram.com/v1/listen?model=nova-3&language=en&smart_format=true&interim_results=true&endpointing=150',
+      'wss://api.deepgram.com/v1/listen?model=nova-3&language=en&smart_format=true&interim_results=true&endpointing=850&utterance_end_ms=2000',
       ['token', 'secret'],
     )
     socket.open()
@@ -124,6 +124,37 @@ describe('Deepgram stream', () => {
     await stream.stop()
   })
 
+  it('sends finalize and reports finalized results and utterance boundaries', async () => {
+    const socket = new FakeSocket()
+    const events: TranscriptEvent[] = []
+    const create = vi.fn((_url: string, _protocols: string[]) => socket as unknown as WebSocket)
+    const stream = new DeepgramStream('id', 'key', (event) => events.push(event), create, 'en', {
+      endpointingMs: 1000,
+      utteranceEndMs: 1500,
+    })
+    stream.start()
+    expect(new URL(create.mock.calls[0][0]).searchParams.get('endpointing')).toBe('1000')
+    socket.open()
+    stream.finalize()
+    expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'Finalize' }))
+    socket.message({
+      type: 'Results',
+      is_final: true,
+      speech_final: true,
+      from_finalize: true,
+      channel: { alternatives: [{ transcript: 'Final words' }] },
+    })
+    socket.message({ type: 'UtteranceEnd', last_word_end: 1.5 })
+    expect(events).toContainEqual(
+      expect.objectContaining({ type: 'transcript', text: 'Final words', isFinal: true, speechFinal: true }),
+    )
+    expect(events).toContainEqual({ sessionId: 'id', type: 'finalize' })
+    expect(events).toContainEqual({ sessionId: 'id', type: 'utterance-end', lastWordEnd: 1.5 })
+    const stopping = stream.stop()
+    socket.close()
+    await stopping
+  })
+
   it.each([
     ['multi', 'multi', []],
     ['hi-en', 'multi', ['hi', 'en']],
@@ -138,7 +169,8 @@ describe('Deepgram stream', () => {
     const url = new URL(create.mock.calls[0][0])
     expect(url.searchParams.get('language')).toBe(expected)
     expect(url.searchParams.getAll('language_hint')).toEqual(hints)
-    expect(url.searchParams.get('endpointing')).toBe('150')
+    expect(url.searchParams.get('endpointing')).toBe('850')
+    expect(url.searchParams.get('utterance_end_ms')).toBe('2000')
     await stream.stop()
   })
 

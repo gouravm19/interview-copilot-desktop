@@ -9,9 +9,15 @@ import { MeetingNotes } from './components/MeetingNotes'
 import { ModeSelector } from './components/ModeSelector'
 import { OverlayHeader } from './components/OverlayHeader'
 import { SettingsDrawer } from './components/SettingsDrawer'
-import { useDeepgramStream } from './hooks/useDeepgramStream'
+import { isSubstantiveQuestion, useDeepgramStream } from './hooks/useDeepgramStream'
 import { useSystemAudio } from './hooks/useSystemAudio'
 import { useCopilotStore } from './store/useCopilotStore'
+import {
+  MAX_CONTEXT_ANSWER_CHARS,
+  MAX_CONTEXT_TURNS,
+  MAX_QUESTION_CHARS,
+  MAX_TRANSCRIPT_CONTEXT_CHARS,
+} from './types/limits'
 import type { AudioSource } from './hooks/useSystemAudio'
 import type {
   AnswerMode,
@@ -22,12 +28,14 @@ import type {
   ProfileCommand,
   ProfileData,
   ScreenshotRequest,
+  StreamFallback,
   TranscriptionLanguage,
 } from './types/ipc'
 import './App.css'
 
-type StreamTarget = 'original' | 'short' | 'example' | 'summary'
+type StreamTarget = 'original' | 'continuation' | 'short' | 'example' | 'summary'
 type Tab = 'live' | 'meeting'
+const MAX_PENDING_QUESTIONS = 5
 
 function App() {
   const [mode, setMode] = useState<AnswerMode>('concise')
@@ -56,21 +64,31 @@ function App() {
   const [answerLocked, setAnswerLocked] = useState(false)
   const [autoLock, setAutoLock] = useState(true)
   const [pendingQuestions, setPendingQuestions] = useState<string[]>([])
+  const [queueWarning, setQueueWarning] = useState('')
+  const [contextWarning, setContextWarning] = useState('')
+  const [outputLimited, setOutputLimited] = useState(false)
+  const [fallback, setFallback] = useState<StreamFallback>()
+  const [recoveryStatus, setRecoveryStatus] = useState<StreamFallback>()
   const pendingQuestion = pendingQuestions[0] ?? ''
   const [historyIndex, setHistoryIndex] = useState(-1)
   const history = useCopilotStore((state) => state.answerHistory)
   const audioPaused = useCopilotStore((state) => state.audioPaused)
   const autoAnswer = useCopilotStore((state) => state.autoAnswer)
+  const answerLength = useCopilotStore((state) => state.answerLength)
+  const transcriptContextCount = useCopilotStore((state) => state.contextSegments.length)
   const requestId = useRef<string | null>(null)
+  const pendingQuestionsRef = useRef<string[]>([])
   const targetRef = useRef<StreamTarget>('original')
   const firstChunk = useRef(false)
+  const activeFallback = useRef<StreamFallback | undefined>(undefined)
   const streamText = useRef('')
+  const continuationBase = useRef('')
+  const streamOutputLimited = useRef(false)
   const currentHistoryId = useRef<string | null>(null)
   const pendingRequest = useRef<{ question: string; screenshot: boolean; mode: AnswerMode; tier: ModelTier } | null>(
     null,
   )
   const contextTurns = useRef<Array<{ question: string; answer: string }>>([])
-  const screenshotContext = useRef(false)
   const previousAnswer = useRef<{
     original: string
     short: string
@@ -78,6 +96,8 @@ function App() {
     showShort: boolean
     question: string
     screenshot: boolean
+    fallback?: StreamFallback
+    outputLimited: boolean
   } | null>(null)
   const autoLockRef = useRef(autoLock)
   autoLockRef.current = autoLock
@@ -101,15 +121,45 @@ function App() {
       })
   }
 
-  const stt = useDeepgramStream((value) => {
-    lastAutoQuestion.current = value
-    setQuestion(value)
-    if (requestId.current || streaming || audioSource === 'combined') {
-      setPendingQuestions((questions) => [...questions, value])
+  function enqueueQuestion(value: string) {
+    if (pendingQuestionsRef.current.length >= MAX_PENDING_QUESTIONS) {
+      setQueueWarning(`Speech question not queued (limit ${MAX_PENDING_QUESTIONS}): ${value}`)
       return
     }
-    void startRequest(false, value)
-  }, setNotice)
+    pendingQuestionsRef.current = [...pendingQuestionsRef.current, value]
+    setPendingQuestions(pendingQuestionsRef.current)
+  }
+
+  const stt = useDeepgramStream(
+    (value, metadata) => {
+      lastAutoQuestion.current = value
+      setQuestion(value)
+      if (
+        requestId.current &&
+        targetRef.current === 'original' &&
+        (metadata?.manual ||
+          (audioSource === 'system' &&
+            (metadata?.continuationOf
+              ? metadata.continuationOf === pendingRequest.current?.question
+              : isSubstantiveQuestion(value)))) &&
+        value.trim().toLowerCase() !== pendingRequest.current?.question.trim().toLowerCase()
+      ) {
+        void startRequest(false, value, undefined, tier, true)
+        return
+      }
+      if (metadata?.manual && (requestId.current || streaming)) {
+        void startRequest(false, value, undefined, tier, true)
+        return
+      }
+      if (requestId.current || streaming || (audioSource === 'combined' && !metadata?.manual)) {
+        enqueueQuestion(value)
+        return
+      }
+      void startRequest(false, value)
+    },
+    setNotice,
+    audioSource,
+  )
   const audio = useSystemAudio({
     sttStatus: stt.sttStatus,
     startTranscription: () => stt.start(language),
@@ -139,10 +189,21 @@ function App() {
       .catch((error: unknown) => setNotice(error instanceof Error ? error.message : 'Unable to load profiles.'))
     const removeChunk = api.onStreamChunk((chunk) => {
       if (chunk.requestId !== requestId.current) return
+      if (chunk.notice) setContextWarning(chunk.notice)
+      if (chunk.outputLimited) {
+        streamOutputLimited.current = true
+        setOutputLimited(true)
+      }
+      if (chunk.fallback) {
+        activeFallback.current = chunk.fallback
+        setRecoveryStatus(chunk.fallback)
+      }
       if (!chunk.text) return
+      setRecoveryStatus(undefined)
       const isFirst = firstChunk.current
       firstChunk.current = false
       if (targetRef.current === 'original' && isFirst) {
+        setFallback(activeFallback.current)
         setShort('')
         setExample('')
         setShowShort(false)
@@ -155,6 +216,7 @@ function App() {
       streamText.current = chunk.replace || isFirst ? chunk.text : streamText.current + chunk.text
       const append = (previous: string) => (chunk.replace || isFirst ? chunk.text : previous + chunk.text)
       if (targetRef.current === 'original') setOriginal(append)
+      else if (targetRef.current === 'continuation') setOriginal(`${continuationBase.current}\n\n${streamText.current}`)
       else if (targetRef.current === 'short') setShort(append)
       else if (targetRef.current === 'example')
         setExample((previous) =>
@@ -167,6 +229,7 @@ function App() {
       if (event.requestId !== requestId.current) return
       requestId.current = null
       setStreaming(false)
+      setRecoveryStatus(undefined)
       if (
         event.status === 'completed' &&
         targetRef.current === 'original' &&
@@ -188,21 +251,40 @@ function App() {
           mode: completedMode,
           tier: completedTier,
           screenshot,
+          fallback: activeFallback.current,
+          outputLimited: streamOutputLimited.current,
           ttftMs: event.metrics?.ttftMs,
           timestamp: new Date().toISOString(),
         })
-        const turn = { question: completedQuestion.slice(0, 2000), answer: streamText.current.slice(0, 12000) }
+        if (streamText.current.length > MAX_CONTEXT_ANSWER_CHARS)
+          setContextWarning('A previous answer was shortened for later questions; the displayed answer is unchanged.')
+        const turn = { question: completedQuestion, answer: streamText.current.slice(0, MAX_CONTEXT_ANSWER_CHARS) }
         if (screenshot) {
           contextTurns.current = [turn]
-          screenshotContext.current = true
-        } else if (screenshotContext.current && contextTurns.current.length) {
-          contextTurns.current = [contextTurns.current[0], ...[...contextTurns.current.slice(1), turn].slice(-3)]
         } else {
-          contextTurns.current = [...contextTurns.current, turn].slice(-4)
+          contextTurns.current = [...contextTurns.current, turn].slice(-MAX_CONTEXT_TURNS)
         }
         setHistoryIndex(useCopilotStore.getState().answerHistory.length - 1)
         currentHistoryId.current = event.requestId
         if (autoLockRef.current) setAnswerLocked(true)
+      }
+      if (targetRef.current === 'continuation') {
+        const continued = streamText.current
+          ? `${continuationBase.current}\n\n${streamText.current}`
+          : continuationBase.current
+        const incomplete = event.status !== 'completed' || streamOutputLimited.current
+        setOutputLimited(incomplete)
+        if (currentHistoryId.current)
+          useCopilotStore.getState().updateAnswer(currentHistoryId.current, {
+            answer: continued,
+            outputLimited: incomplete,
+          })
+        if (streamText.current && contextTurns.current.at(-1)?.question === lastQuestion.current) {
+          contextTurns.current = [
+            ...contextTurns.current.slice(0, -1),
+            { question: lastQuestion.current, answer: continued.slice(0, MAX_CONTEXT_ANSWER_CHARS) },
+          ]
+        }
       }
       if (event.status === 'completed' && currentHistoryId.current && streamText.current) {
         if (targetRef.current === 'short')
@@ -214,7 +296,12 @@ function App() {
           })
         }
       }
-      if (event.status !== 'completed' && targetRef.current !== 'summary' && previousAnswer.current) {
+      if (
+        event.status !== 'completed' &&
+        targetRef.current !== 'summary' &&
+        targetRef.current !== 'continuation' &&
+        previousAnswer.current
+      ) {
         const previous = previousAnswer.current
         setOriginal(previous.original)
         setShort(previous.short)
@@ -222,6 +309,8 @@ function App() {
         setShowShort(previous.showShort)
         lastQuestion.current = previous.question
         lastWasScreenshot.current = previous.screenshot
+        setFallback(previous.fallback)
+        setOutputLimited(previous.outputLimited)
         if (previous.screenshot && targetRef.current === 'original') lastScreenshotId.current = null
       }
       if (event.metrics) setLatency(event.metrics)
@@ -248,7 +337,12 @@ function App() {
     void startRequest(false, pendingQuestion)
   }, [pendingQuestion, streaming, audioSource, autoAnswer])
 
-  async function startOperation(target: StreamTarget, operation: (id: string) => Promise<void>) {
+  async function startOperation(
+    target: StreamTarget,
+    operation: (id: string) => Promise<void>,
+    onReady?: () => void,
+    onInitFailure?: () => void,
+  ) {
     let id: string
     try {
       id = crypto.randomUUID()
@@ -257,7 +351,15 @@ function App() {
       setNotice(
         error instanceof Error ? `Unable to start the AI request: ${error.message}` : 'Unable to start the AI request.',
       )
+      onInitFailure?.()
       return
+    }
+    onReady?.()
+    if (requestId.current && targetRef.current === 'continuation' && streamText.current) {
+      const continued = `${continuationBase.current}\n\n${streamText.current}`
+      if (currentHistoryId.current)
+        useCopilotStore.getState().updateAnswer(currentHistoryId.current, { answer: continued, outputLimited: true })
+      if (previousAnswer.current) previousAnswer.current.original = continued
     }
     const superseded = requestId.current && targetRef.current !== 'summary' ? previousAnswer.current : null
     requestId.current = id
@@ -270,6 +372,8 @@ function App() {
         showShort,
         question: lastQuestion.current,
         screenshot: lastWasScreenshot.current,
+        fallback,
+        outputLimited,
       }
       if (superseded) {
         setOriginal(superseded.original)
@@ -280,8 +384,15 @@ function App() {
         lastWasScreenshot.current = superseded.screenshot
       }
     }
+    activeFallback.current = undefined
+    setRecoveryStatus(undefined)
     firstChunk.current = true
     streamText.current = ''
+    streamOutputLimited.current = false
+    if (target === 'original' || target === 'continuation') {
+      setOutputLimited(false)
+      if (target === 'continuation') setContextWarning('')
+    }
     setStreamTarget(target)
     if (target === 'summary') setSummary('')
     setLatency({})
@@ -294,6 +405,9 @@ function App() {
       if (requestId.current !== id) return
       requestId.current = null
       setStreaming(false)
+      setRecoveryStatus(undefined)
+      if (target === 'continuation') setOutputLimited(true)
+      else if (target === 'original' && previousAnswer.current) setOutputLimited(previousAnswer.current.outputLimited)
       if (target !== 'summary') setResponseStatus('Failed')
       setNotice(error instanceof Error ? error.message : 'Unable to start the AI request.')
     }
@@ -304,6 +418,7 @@ function App() {
     text: string,
     capture?: ScreenshotRequest['capture'],
     selectedTier = tier,
+    prioritizeCurrent = false,
   ) {
     const api = window.copilotAPI
     if (!api) {
@@ -314,36 +429,152 @@ function App() {
       setNotice('Enter or select an interview question first.')
       return
     }
+    if (!screenshot && text.length > MAX_QUESTION_CHARS) {
+      setNotice(
+        `Questions can contain at most ${MAX_QUESTION_CHARS.toLocaleString()} characters. Shorten this question.`,
+      )
+      return
+    }
     setSettingsOpen(false)
     changeHudState('expanded')
-    pendingRequest.current = {
-      question: screenshot ? 'The question in the analyzed screenshot; use the answer as context.' : text,
-      screenshot,
-      mode,
-      tier: selectedTier,
-    }
-    if (!screenshot) setPendingQuestions((questions) => (questions[0] === text ? questions.slice(1) : questions))
     setTab('live')
-    await startOperation('original', (id) => {
-      if (!screenshot) {
-        lastScreenshotId.current = null
-        return api.startTextStream({
+    await startOperation(
+      'original',
+      (id) => {
+        if (!screenshot) {
+          if (pendingQuestionsRef.current[0] === text) {
+            pendingQuestionsRef.current = pendingQuestionsRef.current.slice(1)
+            setPendingQuestions(pendingQuestionsRef.current)
+          }
+          lastScreenshotId.current = null
+          let transcriptContext =
+            audioSource === 'system'
+              ? useCopilotStore
+                  .getState()
+                  .contextSegments.map((segment) => segment.text)
+                  .join(' ')
+              : ''
+          const currentQuestion = text.trim()
+          if (currentQuestion && transcriptContext.endsWith(currentQuestion))
+            transcriptContext = transcriptContext.slice(0, -currentQuestion.length).trim()
+          let shortened = false
+          if (transcriptContext.length > MAX_TRANSCRIPT_CONTEXT_CHARS) {
+            transcriptContext = transcriptContext.slice(-MAX_TRANSCRIPT_CONTEXT_CHARS)
+            shortened = true
+          }
+          if (shortened) setContextWarning('Older transcript context was shortened; the current question is unchanged.')
+          return api.startTextStream({
+            requestId: id,
+            question: text,
+            mode,
+            ultraFast: selectedTier === 'fast',
+            tier: selectedTier,
+            answerLength,
+            ...(contextTurns.current.length ? { contextTurns: [...contextTurns.current] } : {}),
+            ...(transcriptContext ? { transcriptContext } : {}),
+          })
+        }
+        if (capture?.kind !== 'previous') lastScreenshotId.current = id
+        return api.analyzeScreenshot({
           requestId: id,
-          question: text,
           mode,
-          ultraFast: selectedTier === 'fast',
-          tier: selectedTier,
-          ...(contextTurns.current.length ? { contextTurns: [...contextTurns.current] } : {}),
+          capture,
+          answerLength,
+          tier: capture?.kind === 'previous' ? 'deep' : undefined,
         })
-      }
-      if (capture?.kind !== 'previous') lastScreenshotId.current = id
-      return api.analyzeScreenshot({
-        requestId: id,
-        mode,
-        capture,
-        tier: capture?.kind === 'previous' ? 'deep' : undefined,
-      })
-    })
+      },
+      () => {
+        const current = pendingRequest.current
+        if (
+          prioritizeCurrent &&
+          requestId.current &&
+          targetRef.current === 'original' &&
+          current &&
+          streamText.current
+        ) {
+          const answer = streamText.current
+          useCopilotStore.getState().addAnswer({
+            id: requestId.current,
+            question: current.question,
+            answer,
+            shortAnswer: '',
+            example: '',
+            mode: current.mode,
+            tier: current.tier,
+            screenshot: current.screenshot,
+            interrupted: true,
+            fallback: activeFallback.current,
+            outputLimited: streamOutputLimited.current,
+            timestamp: new Date().toISOString(),
+          })
+          currentHistoryId.current = requestId.current
+          setHistoryIndex(useCopilotStore.getState().answerHistory.length - 1)
+          previousAnswer.current = {
+            original: answer,
+            short: '',
+            example: '',
+            showShort: false,
+            question: current.question,
+            screenshot: current.screenshot,
+            fallback: activeFallback.current,
+            outputLimited: streamOutputLimited.current,
+          }
+        }
+        pendingRequest.current = {
+          question: screenshot ? 'The question in the analyzed screenshot; use the answer as context.' : text,
+          screenshot,
+          mode,
+          tier: selectedTier,
+        }
+      },
+      prioritizeCurrent ? () => enqueueQuestion(text) : undefined,
+    )
+  }
+
+  function continueAnswer() {
+    const api = window.copilotAPI
+    if (!api || !lastQuestion.current || !original || requestId.current) return
+    if (original.length > MAX_CONTEXT_ANSWER_CHARS) {
+      setNotice('This answer is too long to continue. Ask a focused follow-up instead.')
+      return
+    }
+    if (lastWasScreenshot.current && !lastScreenshotId.current) {
+      setNotice('The original screenshot is no longer available. Capture it again to continue.')
+      return
+    }
+    const previous = original
+    const historyEntry = useCopilotStore.getState().answerHistory.find((item) => item.id === currentHistoryId.current)
+    const selectedTier = historyEntry?.tier ?? tier
+    const selectedMode = historyEntry?.mode ?? mode
+    setShowShort(false)
+    void startOperation(
+      'continuation',
+      (id) =>
+        lastWasScreenshot.current && lastScreenshotId.current
+          ? api.analyzeScreenshot({
+              requestId: id,
+              mode: selectedMode,
+              answerLength,
+              capture: { kind: 'previous', requestId: lastScreenshotId.current },
+              continuation: previous,
+            })
+          : api.startTextStream({
+              requestId: id,
+              question: lastQuestion.current,
+              mode: selectedMode,
+              ultraFast: selectedTier === 'fast',
+              tier: selectedTier,
+              answerLength,
+              contextTurns:
+                contextTurns.current.at(-1)?.question === lastQuestion.current
+                  ? contextTurns.current.slice(0, -1)
+                  : contextTurns.current,
+              continuation: previous,
+            }),
+      () => {
+        continuationBase.current = previous
+      },
+    )
   }
 
   function rewrite(variant?: 'another-example') {
@@ -380,7 +611,9 @@ function App() {
   }
   function clearTranscript() {
     stt.clearTranscript()
+    pendingQuestionsRef.current = []
     setPendingQuestions([])
+    setQueueWarning('')
     const autoQuestion = lastAutoQuestion.current
     lastAutoQuestion.current = null
     if (autoQuestion !== null) setQuestion((current) => (current === autoQuestion ? '' : current))
@@ -398,6 +631,9 @@ function App() {
     setShort('')
     setExample('')
     setShowShort(false)
+    setFallback(undefined)
+    setOutputLimited(false)
+    setRecoveryStatus(undefined)
     setHistoryIndex(history.length)
     setAnswerLocked(false)
     setLatency({})
@@ -434,13 +670,28 @@ function App() {
       }
     })
   }
+  function answerBufferedQuestion(fallbackToTyped: boolean) {
+    void stt
+      .answerNow()
+      .then((handled) => {
+        if (handled) return
+        if (fallbackToTyped) void startRequest(false, pendingQuestion || question)
+        else setNotice('No pending speech question is ready to answer.')
+      })
+      .catch((error: unknown) =>
+        setNotice(error instanceof Error ? error.message : 'Unable to answer the speech question.'),
+      )
+  }
   hotkeyHandler.current = (event) => {
     if (event.action === 'collapse') {
       setSettingsOpen(false)
       setCaptureOpen(false)
       changeHudState('pill')
     }
-    if (event.action === 'answer') void startRequest(false, pendingQuestion || question)
+    if (event.action === 'answer') {
+      if (audio.active) answerBufferedQuestion(true)
+      else void startRequest(false, pendingQuestion || question)
+    }
     if (event.action === 'screenshot') void startRequest(true, '')
     if (event.action === 'pause-audio' && audio.active) audio.setPaused(!audioPaused)
     if (event.action === 'lock-answer') setAnswerLocked((locked) => !locked)
@@ -497,7 +748,7 @@ function App() {
         sttStatus={stt.sttStatus}
         pending={audio.pending}
         thinking={streaming}
-        notice={notice}
+        notice={notice || queueWarning || contextWarning}
         profiles={profileData?.profiles ?? []}
         activeProfileId={profileData?.activeProfileId ?? null}
         tier={tier}
@@ -527,7 +778,11 @@ function App() {
           setSettingsOpen(false)
           changeHudState(hudState === 'pill' ? 'expanded' : 'pill')
         }}
-        onDismissNotice={() => setNotice('')}
+        onDismissNotice={() => {
+          if (notice) setNotice('')
+          else if (queueWarning) setQueueWarning('')
+          else setContextWarning('')
+        }}
       />
       {hudState === 'drawer' && (
         <>
@@ -590,6 +845,7 @@ function App() {
                   onStartAudio={() => audio.start(audioSource)}
                   onStopAudio={() => run(audio.stop)}
                   onClearTranscript={clearTranscript}
+                  onAnswerNow={() => answerBufferedQuestion(false)}
                 />
                 <div className="mode-header">
                   <span>ANSWER STYLE</span>
@@ -683,6 +939,22 @@ function App() {
               </button>
             </div>
           )}
+          {queueWarning && (
+            <div role="status" className="notice">
+              <span>{queueWarning}</span>
+              <button aria-label="Dismiss queue warning" onClick={() => setQueueWarning('')}>
+                ×
+              </button>
+            </div>
+          )}
+          {contextWarning && (
+            <div role="status" className="notice">
+              <span>{contextWarning}</span>
+              <button aria-label="Dismiss context warning" onClick={() => setContextWarning('')}>
+                ×
+              </button>
+            </div>
+          )}
           {pendingQuestion && (
             <div role="status" className="notice">
               <span>
@@ -692,16 +964,30 @@ function App() {
               <button onClick={() => void startRequest(false, pendingQuestion)}>Answer This</button>
             </div>
           )}
+          {recoveryStatus && (
+            <div role="status" className="notice">
+              {recoveryStatus === 'gemini-fallback' ? 'Trying Gemini fallback' : 'Trying Groq Fast recovery'}
+            </div>
+          )}
           <div className="expanded-title">
             <strong>{lastQuestion.current || 'Answer'}</strong>
+            {fallback && (
+              <span>
+                {fallback === 'groq-fast'
+                  ? 'Groq Fast fallback'
+                  : fallback === 'groq-fast-recovery'
+                    ? 'Groq Fast recovery'
+                    : 'Gemini fallback'}
+              </span>
+            )}
             <button disabled={!original && !short && !example && !liveStreaming} onClick={clearAnswer}>
               Clear answer
             </button>
             <button
-              disabled={streaming || contextTurns.current.length === 0}
+              disabled={streaming || (contextTurns.current.length === 0 && transcriptContextCount === 0)}
               onClick={() => {
                 contextTurns.current = []
-                screenshotContext.current = false
+                useCopilotStore.getState().clearTranscriptContext()
                 setNotice('Conversation context cleared for future questions.')
               }}
             >
@@ -732,6 +1018,9 @@ function App() {
                 setShort(entry.shortAnswer)
                 setExample(entry.example)
                 setShowShort(false)
+                setResponseStatus(entry.interrupted ? 'Interrupted' : 'Ready')
+                setFallback(entry.fallback)
+                setOutputLimited(Boolean(entry.outputLimited))
                 currentHistoryId.current = entry.id
                 lastQuestion.current = entry.question
                 lastWasScreenshot.current = entry.screenshot
@@ -754,6 +1043,9 @@ function App() {
                 setShort(entry.shortAnswer)
                 setExample(entry.example)
                 setShowShort(false)
+                setResponseStatus(entry.interrupted ? 'Interrupted' : 'Ready')
+                setFallback(entry.fallback)
+                setOutputLimited(Boolean(entry.outputLimited))
                 currentHistoryId.current = entry.id
                 lastQuestion.current = entry.question
                 lastWasScreenshot.current = entry.screenshot
@@ -792,6 +1084,11 @@ function App() {
             status={responseStatus}
             streaming={liveStreaming}
             canCondense={Boolean(lastQuestion.current && original)}
+            outputLimited={outputLimited}
+            canContinue={
+              !liveStreaming && !showShort && Boolean(!lastWasScreenshot.current || lastScreenshotId.current)
+            }
+            onContinue={continueAnswer}
             onCondense={() => rewrite()}
             onAnother={() => rewrite('another-example')}
             canDeepen={Boolean(

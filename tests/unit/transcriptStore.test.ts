@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { useCopilotStore } from '../../src/store/useCopilotStore'
 
 describe('rolling transcript', () => {
-  beforeEach(() => useCopilotStore.setState({ segments: [], interim: null }))
+  beforeEach(() => useCopilotStore.setState({ segments: [], contextSegments: [], interim: null }))
 
   it('keeps final and interim text separately and expires each after 60 seconds', () => {
     const state = useCopilotStore.getState()
@@ -24,5 +24,16 @@ describe('rolling transcript', () => {
     useCopilotStore.getState().appendTranscript('final', true, 30)
     expect(useCopilotStore.getState().interim).toBeNull()
     expect(useCopilotStore.getState().segments.map((item) => item.text)).toEqual(['final'])
+  })
+
+  it('keeps only finalized system speech as context until cleared or expired', () => {
+    const state = useCopilotStore.getState()
+    state.appendTranscript('interim', false, 1000, true)
+    state.appendTranscript('microphone', true, 2000, false)
+    state.appendTranscript('system', true, 3000, true)
+    state.clearTranscript()
+    expect(useCopilotStore.getState().contextSegments.map((item) => item.text)).toEqual(['system'])
+    state.clearTranscriptContext()
+    expect(useCopilotStore.getState().contextSegments).toEqual([])
   })
 })

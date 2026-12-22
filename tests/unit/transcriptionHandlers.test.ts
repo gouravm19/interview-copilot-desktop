@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
     start: ReturnType<typeof vi.fn>
     send: ReturnType<typeof vi.fn>
     stop: ReturnType<typeof vi.fn>
+    finalize: ReturnType<typeof vi.fn>
   }>,
 }))
 vi.mock('electron', () => ({ ipcMain: { handle: mocks.handle } }))
@@ -17,6 +18,7 @@ vi.mock('../../electron/services/deepgramService', () => ({
     start = vi.fn()
     send = vi.fn()
     stop = vi.fn(async () => {})
+    finalize = vi.fn()
     constructor() {
       mocks.instances.push(this)
     }
@@ -41,6 +43,9 @@ describe('transcription IPC', () => {
     const chunk = new Uint8Array([1]).buffer
     handler('stt:audio')({}, id, chunk)
     expect(mocks.instances[0].send).toHaveBeenCalledWith(chunk)
+    handler('stt:finalize')({}, id)
+    expect(mocks.instances[0].finalize).toHaveBeenCalledOnce()
+    expect(() => handler('stt:finalize')({}, 'other')).toThrow('Invalid transcription audio session')
     expect(() => handler('stt:audio')({}, 'other', chunk)).toThrow('Invalid transcription audio session')
     await handler('stt:stop')({}, id)
     expect(mocks.instances[0].stop).toHaveBeenCalledOnce()

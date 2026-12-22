@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from 'react'
 import { useCopilotStore } from '../store/useCopilotStore'
-import { createSilenceTrigger } from './silenceTrigger'
+import { createSilenceTrigger, type QuestionTriggerMetadata } from './silenceTrigger'
+import type { AudioSource } from './useSystemAudio'
 import type { TranscriptionLanguage } from '../types/ipc'
 
 export function isAutoAnswerCandidate(text: string): boolean {
@@ -21,6 +22,18 @@ export function isAutoAnswerCandidate(text: string): boolean {
   return meaningful.length >= 2 && meaningful.length <= 8 && meaningful.some((word) => /\p{L}/u.test(word))
 }
 
+export function isSubstantiveQuestion(text: string): boolean {
+  const cleaned = text.trim()
+  const words = cleaned.match(/[\p{L}\p{N}]+/gu) ?? []
+  return (
+    words.length >= 4 &&
+    isAutoAnswerCandidate(cleaned) &&
+    /^(?:what|how|why|when|where|who|which|explain|describe|compare|discuss|define|design|implement|can you|could you|would you|do you|does|did|is|are)\b/i.test(
+      cleaned,
+    )
+  )
+}
+
 function normalizeQuestion(text: string): string {
   return text
     .toLowerCase()
@@ -29,18 +42,26 @@ function normalizeQuestion(text: string): string {
     .trim()
 }
 
-export function useDeepgramStream(onAutoQuestion: (question: string) => void, onNotice: (message: string) => void) {
+export function useDeepgramStream(
+  onAutoQuestion: (question: string, metadata?: QuestionTriggerMetadata) => void,
+  onNotice: (message: string) => void,
+  audioSource: AudioSource = 'microphone',
+) {
   const sessionId = useRef<string | null>(null)
   const ending = useRef(false)
   const lastAutoQuestion = useRef<{ text: string; at: number } | null>(null)
   const onAutoRef = useRef(onAutoQuestion)
   const onNoticeRef = useRef(onNotice)
+  const audioSourceRef = useRef(audioSource)
+  const manualPending = useRef(false)
+  const manualTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   onAutoRef.current = onAutoQuestion
   onNoticeRef.current = onNotice
+  audioSourceRef.current = audioSource
   const silence = useRef<ReturnType<typeof createSilenceTrigger> | null>(null)
   if (!silence.current) {
     silence.current = createSilenceTrigger(
-      (question) => {
+      (question, metadata) => {
         const state = useCopilotStore.getState()
         const now = Date.now()
         const normalized = normalizeQuestion(question)
@@ -49,17 +70,34 @@ export function useDeepgramStream(onAutoQuestion: (question: string) => void, on
           normalized === lastAutoQuestion.current.text &&
           now - lastAutoQuestion.current.at < 15_000
         if (
-          state.autoAnswer &&
+          (state.autoAnswer || metadata?.manual) &&
           !state.audioPaused &&
           state.sttStatus === 'connected' &&
-          isAutoAnswerCandidate(question) &&
-          !duplicate
+          (metadata?.manual || isAutoAnswerCandidate(question)) &&
+          (!duplicate || metadata?.continuationOf || metadata?.manual)
         ) {
           lastAutoQuestion.current = { text: normalized, at: now }
-          onAutoRef.current(question)
+          if (metadata) onAutoRef.current(question, metadata)
+          else onAutoRef.current(question)
+          return true
         }
+        return false
       },
-      () => (useCopilotStore.getState().fastAutoAnswer ? 700 : 1300),
+      {
+        getDelayMs: () => useCopilotStore.getState().autoAnswerDelayMs,
+        autoEnabled: () => {
+          const state = useCopilotStore.getState()
+          return (
+            state.autoAnswer &&
+            !state.audioPaused &&
+            state.sttStatus === 'connected' &&
+            audioSourceRef.current !== 'combined'
+          )
+        },
+        allowContinuation: () => audioSourceRef.current === 'system',
+        onOverflow: () =>
+          onNoticeRef.current('The current question is too long to send. Clear or shorten it manually.'),
+      },
     )
   }
   const sttStatus = useCopilotStore((state) => state.sttStatus)
@@ -67,6 +105,8 @@ export function useDeepgramStream(onAutoQuestion: (question: string) => void, on
   const audioPaused = useCopilotStore((state) => state.audioPaused)
 
   const clearPending = useCallback(() => {
+    clearTimeout(manualTimer.current)
+    manualPending.current = false
     silence.current?.clear()
   }, [])
 
@@ -77,7 +117,9 @@ export function useDeepgramStream(onAutoQuestion: (question: string) => void, on
   }, [clearPending])
 
   useEffect(() => {
-    if (!autoAnswer || audioPaused) clearPending()
+    if (audioPaused) clearPending()
+    else if (!autoAnswer) silence.current?.cancelTimer()
+    else silence.current?.refresh()
   }, [autoAnswer, audioPaused, clearPending])
 
   useEffect(() => {
@@ -95,10 +137,24 @@ export function useDeepgramStream(onAutoQuestion: (question: string) => void, on
         if (event.message) onNoticeRef.current(event.message)
         return
       }
+      if (event.type === 'utterance-end') {
+        silence.current?.onUtteranceEnd()
+        return
+      }
+      if (event.type === 'finalize') {
+        if (manualPending.current) {
+          clearTimeout(manualTimer.current)
+          manualPending.current = false
+          if (!silence.current?.flush(true))
+            onNoticeRef.current('No finalized question is ready yet. Wait for the transcript or enter it manually.')
+        }
+        return
+      }
       if (store.audioPaused) return
-      store.appendTranscript(event.text, event.isFinal, Date.now())
-      if (!store.autoAnswer || ending.current) return
+      store.appendTranscript(event.text, event.isFinal, Date.now(), audioSourceRef.current === 'system')
+      if (ending.current) return
       silence.current?.onTranscript(event.text, event.isFinal, event.segmentStart)
+      if (manualPending.current) silence.current?.cancelTimer()
     })
     return () => {
       clearInterval(timer)
@@ -116,8 +172,11 @@ export function useDeepgramStream(onAutoQuestion: (question: string) => void, on
     lastAutoQuestion.current = null
     useCopilotStore.getState().setSttStatus('connecting')
     try {
-      if (language !== 'en') await api.startTranscription(id, language)
-      else await api.startTranscription(id)
+      const state = useCopilotStore.getState()
+      await api.startTranscription(id, language, {
+        endpointingMs: state.endpointingMs,
+        utteranceEndMs: state.utteranceEndMs,
+      })
     } catch (error) {
       if (sessionId.current === id) {
         sessionId.current = null
@@ -145,5 +204,38 @@ export function useDeepgramStream(onAutoQuestion: (question: string) => void, on
     }
   }, [clearPending])
 
-  return { start, send, stop, clearTranscript, sttStatus }
+  const answerNow = useCallback(async (): Promise<boolean> => {
+    const trigger = silence.current
+    if (!trigger?.hasPending()) return false
+    if (manualPending.current) return true
+    if (!trigger.hasInterim()) {
+      if (!trigger.flush(true))
+        onNoticeRef.current('No finalized question is ready yet. Wait for the transcript or enter it manually.')
+      return true
+    }
+    const id = sessionId.current
+    const api = window.copilotAPI
+    if (!id || !api) {
+      onNoticeRef.current('Transcription is not connected.')
+      return true
+    }
+    manualPending.current = true
+    try {
+      await api.finalizeTranscription(id)
+      if (!manualPending.current) return true
+      manualTimer.current = setTimeout(() => {
+        manualPending.current = false
+        if (!trigger.flush(true))
+          onNoticeRef.current(
+            'Still waiting for the final transcript. Try Answer Now again or enter the question manually.',
+          )
+      }, 2000)
+    } catch (error) {
+      manualPending.current = false
+      onNoticeRef.current(error instanceof Error ? error.message : 'Unable to finalize transcription.')
+    }
+    return true
+  }, [])
+
+  return { start, send, stop, clearTranscript, answerNow, sttStatus }
 }
