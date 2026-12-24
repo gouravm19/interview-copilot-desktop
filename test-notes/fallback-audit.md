@@ -22,16 +22,16 @@ For each provider, a saved Settings vault value takes precedence over the proces
 
 The temporary harness ran 25 sequential calls and a five-call concurrent burst through the real `routeStream`, injecting mock generators and matching SDK error types. Each sequential scenario used a fresh cooldown and circuit, so the matrix itself does **not** test state persistence across calls. Short, medium, and long inputs contained 16, 1,100, and 20,020 characters respectively. Mock providers emitted the same fixed 400-character structured string, regardless of input.
 
-| Simulated scenario | Short | Medium | Long | Observed provider transition per call |
-|---|---:|---:|---:|---|
-| Smart success | pass | pass | pass | Smart succeeds |
-| Smart HTTP 429 | pass | pass | pass | Smart → Fast |
-| Smart HTTP 413 | pass | pass | pass | Smart → Fast with compact context |
-| Smart HTTP 503 | pass | pass | pass | Smart → Fast |
-| Fast HTTP 429 | pass | pass | pass | Fast → mocked Gemini |
-| Smart and Fast HTTP 429 | pass | pass | pass | Smart → Fast → mocked Gemini |
-| Smart HTTP 401 | error | error | error | Smart → error; Gemini not called |
-| Missing Groq key | error | error | error | Error before any provider call; Gemini not called |
+| Simulated scenario      | Short | Medium |  Long | Observed provider transition per call             |
+| ----------------------- | ----: | -----: | ----: | ------------------------------------------------- |
+| Smart success           |  pass |   pass |  pass | Smart succeeds                                    |
+| Smart HTTP 429          |  pass |   pass |  pass | Smart → Fast                                      |
+| Smart HTTP 413          |  pass |   pass |  pass | Smart → Fast with compact context                 |
+| Smart HTTP 503          |  pass |   pass |  pass | Smart → Fast                                      |
+| Fast HTTP 429           |  pass |   pass |  pass | Fast → mocked Gemini                              |
+| Smart and Fast HTTP 429 |  pass |   pass |  pass | Smart → Fast → mocked Gemini                      |
+| Smart HTTP 401          | error |  error | error | Smart → error; Gemini not called                  |
+| Missing Groq key        | error |  error | error | Error before any provider call; Gemini not called |
 
 The additional synthetic Smart first-text timeout waited 2.5 seconds, then switched to Fast and completed. In the five-call burst, Smart success, Smart 429, Smart 413, Fast 429, and both-Groq-models 429 all completed through their respective expected mock routes. This direct-router concurrency is **not** application-level parallelism: the IPC layer has one active request and aborts a superseded stream ([IPC](../electron/ipc/aiHandlers.ts)).
 
@@ -39,15 +39,15 @@ The additional synthetic Smart first-text timeout waited 2.5 seconds, then switc
 
 All shown hops were attempt 1; counts are provider calls, not actual network requests.
 
-| Trigger | From → to | Calls | Cooldown / retry behavior |
-|---|---|---:|---|
-| Smart 429, `retry-after: 1` | `openai/gpt-oss-120b` → `openai/gpt-oss-20b` | 2 | Smart cooldown recorded for 1 second for that key. |
-| Smart 413, no quota code or retry header | Smart → Fast | 2 | Compact context used; this synthetic 413 did not start Smart cooldown. |
-| Smart 503 | Smart → Fast | 2 | No Smart cooldown from this error. |
-| Fast 429 | Fast → `mock-gemini` | 2 | No Smart cooldown was started in this Fast-mode case. |
-| Smart 429, then Fast 429, no retry header | Smart → Fast → `mock-gemini` | 3 | Smart cooldown defaults to 60 seconds; one attempt per hop. |
-| Smart first-text timeout | Smart → Fast | 2 | Timeout after 2.5 seconds; no Smart cooldown. |
-| Smart 401 / missing key | Smart → error / no call → error | 1 / 0 | No Gemini attempt, despite a configured synthetic Gemini key. |
+| Trigger                                   | From → to                                    | Calls | Cooldown / retry behavior                                              |
+| ----------------------------------------- | -------------------------------------------- | ----: | ---------------------------------------------------------------------- |
+| Smart 429, `retry-after: 1`               | `openai/gpt-oss-120b` → `openai/gpt-oss-20b` |     2 | Smart cooldown recorded for 1 second for that key.                     |
+| Smart 413, no quota code or retry header  | Smart → Fast                                 |     2 | Compact context used; this synthetic 413 did not start Smart cooldown. |
+| Smart 503                                 | Smart → Fast                                 |     2 | No Smart cooldown from this error.                                     |
+| Fast 429                                  | Fast → `mock-gemini`                         |     2 | No Smart cooldown was started in this Fast-mode case.                  |
+| Smart 429, then Fast 429, no retry header | Smart → Fast → `mock-gemini`                 |     3 | Smart cooldown defaults to 60 seconds; one attempt per hop.            |
+| Smart first-text timeout                  | Smart → Fast                                 |     2 | Timeout after 2.5 seconds; no Smart cooldown.                          |
+| Smart 401 / missing key                   | Smart → error / no call → error              | 1 / 0 | No Gemini attempt, despite a configured synthetic Gemini key.          |
 
 The existing router tests separately verify a shared Smart cooldown is observed and then expires, including `retry-after` and the default 60-second duration. They also verify that two qualifying Gemini fallback failures within 60 seconds open its fallback circuit for 45 seconds; Groq 413/429 paths can still try Gemini while the circuit is open ([router tests](../tests/unit/llmRouter.test.ts)). These are mocked, fake-timer tests, not live provider recovery. The screenshot path and manually selected Gemini have separate routing rules. A 413 only creates Smart cooldown when identified as a rate-limit error with a positive usable retry value.
 
@@ -55,10 +55,10 @@ The existing router tests separately verify a shared Smart cooldown is observed 
 
 Among the **24 successful mock calls**, nearest-rank percentiles were:
 
-| Measurement | P50 | P95 | Maximum |
-|---|---:|---:|---:|
+| Measurement                |     P50 |     P95 |    Maximum |
+| -------------------------- | ------: | ------: | ---------: |
 | Time to first emitted text | 31.3 ms | 50.1 ms | 2,520.0 ms |
-| Total router time | 34.5 ms | 50.2 ms | 2,525.4 ms |
+| Total router time          | 34.5 ms | 50.2 ms | 2,525.4 ms |
 
 The maximum is the deliberately injected 2.5-second timeout. The other timings mostly reflect artificial 3–5 ms sleeps and local scheduling. They exclude real network, provider inference, audio, IPC, and UI time, and are **not a latency guarantee**. The six errors are excluded from these percentiles.
 
@@ -68,12 +68,12 @@ All 24 completed calls returned the same **400-character canned answer**, includ
 
 The offline harness fed a fake socket a 320-byte zero-filled chunk and synthetic Deepgram `Results` messages, then connected emitted transcript events to the real silence trigger. The trigger delay was artificially set to 40 ms, with messages 5 ms apart; these timings are not the app's configured timings.
 
-| Synthetic input | Observed result |
-|---|---|
-| Zero-filled bytes and an empty final transcript | No transcript event and no question. This is expected for the injected empty result; the bytes were not decoded as actual audio. |
-| Nonempty interim, then empty final | One interim event, no question, trigger remains pending with `interimPending=true` after the wait. |
+| Synthetic input                                      | Observed result                                                                                                                      |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Zero-filled bytes and an empty final transcript      | No transcript event and no question. This is expected for the injected empty result; the bytes were not decoded as actual audio.     |
+| Nonempty interim, then empty final                   | One interim event, no question, trigger remains pending with `interimPending=true` after the wait.                                   |
 | Two final messages with overlapping start timestamps | Both segments were joined into one submitted question. This does not test real overlapping speech recognition or speaker separation. |
-| Three finalized questions 5 ms apart | All three were joined into one submission because they arrived within the synthetic silence interval. |
+| Three finalized questions 5 ms apart                 | All three were joined into one submission because they arrived within the synthetic silence interval.                                |
 
 The interim case follows from [Deepgram message handling](../electron/services/deepgramService.ts), which discards empty transcript text, and [the trigger](../src/hooks/silenceTrigger.ts), which waits for a nonempty final to clear its interim state. It is a **conditional, reproducible cause** of “transcript but no auto-answer” if the provider sends that event sequence; we did not verify that this occurred in the reported live session. Manual Answer Now requests finalization and can report that no finalized question is ready; reconnect/error clears pending state.
 
@@ -106,7 +106,7 @@ No evidence from these tests establishes a failed real vision payload, a specifi
 2. **High — make no-auto-answer conditions unmistakable.** Preserve manual-only combined audio unless a safe speaker policy is approved; clearly surface that mode, pending finalization, pause, duplicate/question filtering, and reconnect state. Add focused tests for the reproduced event sequence and rapid finalized utterances.
 3. **High — decide credential-failure fallback policy.** If approved, allow a missing or rejected Groq key to route to a configured Gemini key before text is emitted, with bounded attempts and a clear settings diagnostic. Do not hide final failures or expose keys; confirm behavior for absent or invalid Gemini credentials.
 4. **Medium — preserve failed replacement output explicitly.** Where a replacement has already produced partial text, retain it as an identifiable incomplete answer or offer recovery rather than silently reverting it to an older answer. Preserve request-ID correlation and avoid mixing streams.
-5. **Medium — add consent-based integration diagnostics.** Provide opt-in provider/model connectivity and effective key-*source* checks without revealing credentials; add isolated Electron startup, real image decode/blank-image, hardware audio, and provider integration tests. Measure live first-text and total latency plus truncation separately; verify selected model availability instead of assuming it.
+5. **Medium — add consent-based integration diagnostics.** Provide opt-in provider/model connectivity and effective key-_source_ checks without revealing credentials; add isolated Electron startup, real image decode/blank-image, hardware audio, and provider integration tests. Measure live first-text and total latency plus truncation separately; verify selected model availability instead of assuming it.
 
 No fixes above have been applied. Provider-imposed quotas cannot be removed by the application; fallback can also fail or have its own limits.
 

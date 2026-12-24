@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { MeetingSession } from '../types/ipc'
@@ -16,7 +16,7 @@ export function MeetingNotes({ refreshKey, summary, streaming, onSummary, onStop
   const [session, setSession] = useState<MeetingSession | null>(null)
   const [note, setNote] = useState('')
   const latest = useRef(0)
-  const refresh = () => {
+  const refresh = useCallback(() => {
     const api = window.copilotAPI
     if (!api) return
     const sequence = ++latest.current
@@ -26,17 +26,18 @@ export function MeetingNotes({ refreshKey, summary, streaming, onSummary, onStop
         if (sequence === latest.current) setSession(value)
       })
       .catch((error: unknown) => onNotice(error instanceof Error ? error.message : 'Unable to load meeting notes.'))
-  }
+  }, [onNotice])
   useEffect(() => {
     refresh()
+    const sequence = latest
     const unsubscribe = window.copilotAPI?.onTranscription((event) => {
       if (event.type === 'transcript' && event.isFinal) refresh()
     })
     return () => {
-      latest.current++
+      sequence.current++
       unsubscribe?.()
     }
-  }, [refreshKey])
+  }, [refresh, refreshKey])
 
   const addNote = async () => {
     try {

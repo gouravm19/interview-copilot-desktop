@@ -245,7 +245,11 @@ export async function* streamGemini(request: GeminiRequest): AsyncGenerator<Gemi
         status,
         errorCode: error instanceof GeminiModelTimeoutError ? 'TIMEOUT' : status,
         message:
-          error instanceof GeminiModelTimeoutError ? error.message : status ? `HTTP ${status}` : 'Provider request failed.',
+          error instanceof GeminiModelTimeoutError
+            ? error.message
+            : status
+              ? `HTTP ${status}`
+              : 'Provider request failed.',
       })
       if (
         request.fastFailOverload &&
@@ -259,7 +263,9 @@ export async function* streamGemini(request: GeminiRequest): AsyncGenerator<Gemi
           (status !== undefined && (status === 404 || status === 429 || status >= 500)))
       ) {
         switchReason =
-          error instanceof GeminiModelTimeoutError ? 'Previous Gemini model timed out' : `Previous Gemini model HTTP ${status}`
+          error instanceof GeminiModelTimeoutError
+            ? 'Previous Gemini model timed out'
+            : `Previous Gemini model HTTP ${status}`
         continue
       }
       if (!request.imageDataUrl && status === 503 && !retriedOverload) {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react'
 import { useCopilotStore } from '../store/useCopilotStore'
 import { createSilenceTrigger, type QuestionTriggerMetadata } from './silenceTrigger'
 import type { AudioSource } from './useSystemAudio'
@@ -60,12 +60,14 @@ export function useDeepgramStream(
   const audioSourceRef = useRef(audioSource)
   const manualPending = useRef(false)
   const manualTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  onAutoRef.current = onAutoQuestion
-  onNoticeRef.current = onNotice
-  audioSourceRef.current = audioSource
+  useLayoutEffect(() => {
+    onAutoRef.current = onAutoQuestion
+    onNoticeRef.current = onNotice
+    audioSourceRef.current = audioSource
+  }, [onAutoQuestion, onNotice, audioSource])
   const silence = useRef<ReturnType<typeof createSilenceTrigger> | null>(null)
-  if (!silence.current) {
-    silence.current = createSilenceTrigger(
+  useLayoutEffect(() => {
+    const trigger = createSilenceTrigger(
       (question, metadata) => {
         const state = useCopilotStore.getState()
         const now = Date.now()
@@ -116,7 +118,12 @@ export function useDeepgramStream(
           onNoticeRef.current('Used unfinished transcript text; check the question for transcription errors.'),
       },
     )
-  }
+    silence.current = trigger
+    return () => {
+      trigger.clear()
+      if (silence.current === trigger) silence.current = null
+    }
+  }, [])
   const sttStatus = useCopilotStore((state) => state.sttStatus)
   const autoAnswer = useCopilotStore((state) => state.autoAnswer)
   const audioPaused = useCopilotStore((state) => state.audioPaused)

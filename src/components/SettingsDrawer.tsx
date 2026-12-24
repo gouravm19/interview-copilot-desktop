@@ -53,11 +53,15 @@ export function SettingsDrawer({
   const setUtteranceEndMs = useCopilotStore((state) => state.setUtteranceEndMs)
 
   useEffect(() => {
-    if (!open) {
+    if (!open) return
+    return () => {
       setGroq('')
       setGemini('')
       setDeepgram('')
     }
+  }, [open])
+
+  useEffect(() => {
     if (!open || !window.copilotAPI) return
     let active = true
     void window.copilotAPI

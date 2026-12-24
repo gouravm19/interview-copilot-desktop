@@ -215,21 +215,17 @@ function raceLiveText(
 
   const coordinatedProviders: Providers = {
     ...providers,
-    gemini: (options) => {
-      if (geminiStarted)
-        return (async function* (): AsyncGenerator<GeminiChunk> {
-          throw new GeminiAlreadyStarted('Gemini is already handling this request.')
-        })()
-      geminiStarted = true
-      return (async function* (): AsyncGenerator<GeminiChunk> {
+    gemini: (options) =>
+      (async function* (): AsyncGenerator<GeminiChunk> {
+        if (geminiStarted) throw new GeminiAlreadyStarted('Gemini is already handling this request.')
+        geminiStarted = true
         geminiActive = true
         try {
           yield* providers.gemini(options)
         } finally {
           geminiActive = false
         }
-      })()
-    },
+      })(),
   }
 
   return new Promise((resolve, reject) => {
@@ -524,7 +520,11 @@ async function routeSequential(
       Boolean(request.imageDataUrl && request.tier === 'deep'),
       undefined,
       hedgedFallback,
-      request.imageDataUrl ? 'Screenshot analysis' : hedgedFallback ? 'Parallel Gemini response' : 'Manual Gemini selection',
+      request.imageDataUrl
+        ? 'Screenshot analysis'
+        : hedgedFallback
+          ? 'Parallel Gemini response'
+          : 'Manual Gemini selection',
     )
   } else if (request.tier === 'deep') {
     if (!request.groqKey || request.fastFallbackSystem === undefined) {

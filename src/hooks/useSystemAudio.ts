@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useCopilotStore } from '../store/useCopilotStore'
 
 interface AudioOptions {
@@ -26,7 +26,9 @@ export function useSystemAudio(options: AudioOptions) {
   const starting = useRef(false)
   const recorderEpoch = useRef(0)
   const optionsRef = useRef(options)
-  optionsRef.current = options
+  useLayoutEffect(() => {
+    optionsRef.current = options
+  }, [options])
 
   const stopRecorder = useCallback(async () => {
     const current = recorder.current
@@ -213,9 +215,7 @@ export function useSystemAudio(options: AudioOptions) {
           throw error
         })
       const capture =
-        source === 'microphone'
-          ? captureMicrophone()
-          : navigator.mediaDevices.getDisplayMedia({ video: true, audio })
+        source === 'microphone' ? captureMicrophone() : navigator.mediaDevices.getDisplayMedia({ video: true, audio })
       const microphone = source === 'combined' ? captureMicrophone() : undefined
       let failed = false
       const trackInput = (stream: MediaStream) => {

@@ -68,6 +68,26 @@ describe('Deepgram transcript hook', () => {
     expect(auto).toHaveBeenCalledExactlyOnceWith('How does caching work?', { manual: true })
   })
 
+  it('uses the latest callback after rerender in Strict Mode', async () => {
+    const first = vi.fn()
+    const latest = vi.fn()
+    const { result, rerender } = renderHook(({ onQuestion }) => useDeepgramStream(onQuestion, vi.fn()), {
+      initialProps: { onQuestion: first },
+      reactStrictMode: true,
+    })
+    await act(async () => result.current.start())
+    const id = startTranscription.mock.calls[0][0]
+    rerender({ onQuestion: latest })
+    act(() => {
+      useCopilotStore.getState().setAutoAnswer(true)
+      listener({ sessionId: id, type: 'status', status: 'connected' })
+      listener({ sessionId: id, type: 'transcript', text: 'How does caching work?', isFinal: true })
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(1200))
+    expect(first).not.toHaveBeenCalled()
+    expect(latest).toHaveBeenCalledOnce()
+  })
+
   it('uses stalled interim speech after a bounded wait and suppresses a matching late final', async () => {
     const auto = vi.fn()
     const notice = vi.fn()

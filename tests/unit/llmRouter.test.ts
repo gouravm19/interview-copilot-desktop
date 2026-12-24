@@ -8,12 +8,14 @@ import {
   type RouterRequest,
 } from '../../electron/services/llmRouter'
 import { GeminiModelTimeoutError } from '../../electron/services/geminiVisionService'
+import type { GeminiRequest } from '../../electron/services/geminiVisionService'
+import type { GroqRequest } from '../../electron/services/groqService'
 
 let keyNumber = 0
 beforeEach(() => {
   keyNumber++
 })
-const request = (signal: AbortSignal): RouterRequest => ({
+const request = (signal: AbortSignal): RouterRequest & { groqKey: string; geminiKey: string } => ({
   groqKey: `groq-test-${keyNumber}`,
   geminiKey: 'gemini-test',
   system: 'system',
@@ -52,7 +54,7 @@ describe('streaming router', () => {
     let groqSignal: AbortSignal | undefined
     const onChunk = vi.fn()
     const onRecovery = vi.fn()
-    const gemini = vi.fn(async function* (options) {
+    const gemini = vi.fn(async function* (options: GeminiRequest) {
       expect(options.question).toContain('previous partial answer')
       yield 'Gemini answer'
     })
@@ -118,7 +120,7 @@ describe('streaming router', () => {
     let groqSignal: AbortSignal | undefined
     let geminiSignal: AbortSignal | undefined
     const circuit = new GeminiFallbackCircuit()
-    const gemini = vi.fn(async function* (options) {
+    const gemini = vi.fn(async function* (options: GeminiRequest) {
       geminiSignal = options.signal
       await new Promise(() => {})
       yield 'late'
@@ -154,17 +156,13 @@ describe('streaming router', () => {
       await new Promise(() => {})
       yield 'late'
     })
-    const result = routeStream(
-      { ...request(controller.signal), tier: 'fast', liveQuestion: true },
-      vi.fn(),
-      {
-        groq: async function* () {
-          await new Promise(() => {})
-          yield 'late'
-        },
-        gemini,
+    const result = routeStream({ ...request(controller.signal), tier: 'fast', liveQuestion: true }, vi.fn(), {
+      groq: async function* () {
+        await new Promise(() => {})
+        yield 'late'
       },
-    )
+      gemini,
+    })
     const assertion = expect(result).rejects.toMatchObject({ name: 'AbortError' })
     await vi.advanceTimersByTimeAsync(cancelAt)
     controller.abort()
@@ -185,7 +183,7 @@ describe('streaming router', () => {
           yield 'Groq answer'
         },
         gemini: async function* () {
-          throw new ApiError({ status: 503, message: 'unavailable' })
+          yield await Promise.reject(new ApiError({ status: 503, message: 'unavailable' }))
         },
       },
     )
@@ -236,7 +234,7 @@ describe('streaming router', () => {
       {
         groq: async function* () {
           await new Promise<void>((resolve) => setTimeout(resolve, 1500))
-          throw new Groq.APIError(401, {}, 'invalid key', new Headers())
+          yield await Promise.reject(new Groq.APIError(401, {}, 'invalid key', new Headers()))
         },
         gemini,
       },
@@ -244,19 +242,14 @@ describe('streaming router', () => {
     await vi.advanceTimersByTimeAsync(2000)
     await result
     expect(gemini).toHaveBeenCalledOnce()
-    expect(recovery).toHaveBeenCalledWith(
-      'gemini-fallback',
-      'Groq API key was rejected (HTTP 401)',
-      false,
-      'groq-auth',
-    )
+    expect(recovery).toHaveBeenCalledWith('gemini-fallback', 'Groq API key was rejected (HTTP 401)', false, 'groq-auth')
   })
 
   it('skips Smart during its retry-after cooldown and retries it after expiry', async () => {
     vi.useFakeTimers()
     const cooldown = new GroqSmartCooldown()
     const circuit = new GeminiFallbackCircuit()
-    const groq = vi.fn(async function* (options) {
+    const groq = vi.fn(async function* (options: GroqRequest) {
       if (!options.ultraFast && groq.mock.calls.length === 1)
         throw new Groq.RateLimitError(429, {}, 'limited', new Headers({ 'retry-after': '7' }))
       yield 'answer'
@@ -296,7 +289,7 @@ describe('streaming router', () => {
   it('uses the provider retry-after on a Smart 413 rate limit for subsequent live questions', async () => {
     vi.useFakeTimers()
     const cooldown = new GroqSmartCooldown()
-    const groq = vi.fn(async function* (options) {
+    const groq = vi.fn(async function* (options: GroqRequest) {
       if (!options.ultraFast && groq.mock.calls.length === 1)
         throw new Groq.APIError(
           413,
@@ -337,7 +330,7 @@ describe('streaming router', () => {
     ['38', 'request_too_large'],
   ])('does not cool down Smart on 413 without a usable quota retry (header: %s, code: %s)', async (header, code) => {
     const cooldown = new GroqSmartCooldown()
-    const groq = vi.fn(async function* (options) {
+    const groq = vi.fn(async function* (options: GroqRequest) {
       if (!options.ultraFast)
         throw new Groq.APIError(413, { code }, 'too large', new Headers(header ? { 'retry-after': header } : {}))
       yield 'answer'
@@ -372,7 +365,7 @@ describe('streaming router', () => {
       throw new Error('bad headers')
     })
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const groq = vi.fn(async function* (options) {
+    const groq = vi.fn(async function* (options: GroqRequest) {
       if (!options.ultraFast) throw new Groq.RateLimitError(429, {}, 'limited', headers)
       yield 'fast answer'
     })
@@ -425,7 +418,7 @@ describe('streaming router', () => {
     const onChunk = vi.fn()
     await routeStream(request(new AbortController().signal), onChunk, {
       groq: async function* () {
-        throw new Groq.RateLimitError(429, {}, 'rate limited', new Headers())
+        yield await Promise.reject(new Groq.RateLimitError(429, {}, 'rate limited', new Headers()))
       },
       gemini: async function* () {
         yield 'fallback'
@@ -444,7 +437,7 @@ describe('streaming router', () => {
       const recovery = vi.fn()
       const onChunk = vi.fn()
       const groq = vi.fn(async function* () {
-        throw new Groq.APIError(401, {}, 'invalid key', new Headers())
+        yield await Promise.reject(new Groq.APIError(401, {}, 'invalid key', new Headers()))
       })
       const gemini = vi.fn(async function* () {
         yield 'Gemini answer'
@@ -512,8 +505,8 @@ describe('streaming router', () => {
 
   it('tries Smart, Fast, then Gemini after 429s despite the manual-selection log reason', async () => {
     const log = vi.spyOn(console, 'info').mockImplementation(() => {})
-    const groq = vi.fn(async function* () {
-      throw new Groq.RateLimitError(429, {}, 'limited', new Headers({ 'retry-after': '5' }))
+    const groq = vi.fn(async function* (_options: GroqRequest) {
+      yield await Promise.reject(new Groq.RateLimitError(429, {}, 'limited', new Headers({ 'retry-after': '5' })))
     })
     const gemini = vi.fn(async function* () {
       yield 'Gemini answer'
@@ -550,7 +543,7 @@ describe('streaming router', () => {
     try {
       await routeStream(request(new AbortController().signal), onChunk, {
         groq: async function* () {
-          return
+          yield* []
         },
         gemini: async function* () {
           yield 'fallback'
@@ -570,7 +563,7 @@ describe('streaming router', () => {
     await expect(
       routeStream({ ...request(new AbortController().signal), geminiKey: undefined }, vi.fn(), {
         groq: async function* () {
-          return
+          yield* []
         },
         gemini,
       }),
@@ -584,7 +577,7 @@ describe('streaming router', () => {
       await expect(
         routeStream(request(new AbortController().signal), vi.fn(), {
           groq: async function* () {
-            return
+            yield* []
           },
           gemini: async function* () {
             yield await Promise.reject(new Error('Gemini failed'))
@@ -707,7 +700,7 @@ describe('streaming router', () => {
       yield 'wrong'
     })
     const onOutputLimit = vi.fn()
-    const gemini = vi.fn(async function* (options) {
+    const gemini = vi.fn(async function* (options: GeminiRequest) {
       yield 'solution'
       options.onOutputLimit?.()
     })
@@ -769,7 +762,7 @@ describe('streaming router', () => {
   it.each([413, 429, 503])('recovers Smart HTTP %i with one Groq Fast attempt', async (status) => {
     const onRecovery = vi.fn()
     const log = vi.spyOn(console, 'info').mockImplementation(() => {})
-    const groq = vi.fn(async function* (options) {
+    const groq = vi.fn(async function* (options: GroqRequest) {
       if (!options.ultraFast) yield await Promise.reject(new Groq.APIError(status, {}, 'failure', new Headers()))
       yield 'fast answer'
     })
@@ -843,7 +836,7 @@ describe('streaming router', () => {
     vi.useFakeTimers()
     let smartSignal: AbortSignal | undefined
     const onRecovery = vi.fn()
-    const groq = vi.fn(async function* (options) {
+    const groq = vi.fn(async function* (options: GroqRequest) {
       if (!options.ultraFast) {
         smartSignal = options.signal
         await new Promise(() => {})
@@ -882,7 +875,7 @@ describe('streaming router', () => {
 
   it('retries Fast once with shorter prior context after HTTP 413', async () => {
     const oversized = new Groq.APIError(413, { code: 'rate_limit_exceeded' }, 'too large', new Headers())
-    const groq = vi.fn(async function* () {
+    const groq = vi.fn(async function* (_options: GroqRequest) {
       if (groq.mock.calls.length === 1) throw oversized
       yield 'answer'
     })
@@ -921,8 +914,7 @@ describe('streaming router', () => {
 
   it('tries Gemini if the compact Fast retry also fails before output', async () => {
     const groq = vi.fn(async function* () {
-      throw new Groq.APIError(413, {}, 'too large', new Headers())
-      yield ''
+      yield await Promise.reject(new Groq.APIError(413, {}, 'too large', new Headers()))
     })
     const gemini = vi.fn(async function* () {
       yield 'gemini answer'
@@ -1007,7 +999,7 @@ describe('streaming router', () => {
 
   it('uses compact context for Gemini if Groq Fast rejects the request as too large', async () => {
     const onRecovery = vi.fn()
-    const groq = vi.fn(async function* (options) {
+    const groq = vi.fn(async function* (options: GroqRequest) {
       const status = options.ultraFast ? 413 : 429
       yield await Promise.reject(new Groq.APIError(status, {}, 'failure', new Headers()))
     })
@@ -1033,10 +1025,10 @@ describe('streaming router', () => {
 
   it('preserves the full active question throughout 429 and 413 recovery', async () => {
     const question = `Start ${'detailed question '.repeat(2000)} end`
-    const groq = vi.fn(async function* (options) {
+    const groq = vi.fn(async function* (options: GroqRequest) {
       yield await Promise.reject(new Groq.APIError(options.ultraFast ? 413 : 429, {}, 'limited', new Headers()))
     })
-    const gemini = vi.fn(async function* () {
+    const gemini = vi.fn(async function* (_options: GeminiRequest) {
       yield 'answer'
     })
     await routeStream(
@@ -1102,10 +1094,10 @@ describe('streaming router', () => {
   it('counts provider-level first-text timeouts toward the fallback circuit', async () => {
     const circuit = new GeminiFallbackCircuit()
     const groq = vi.fn(async function* () {
-      throw new Groq.APIError(503, {}, 'unavailable', new Headers())
+      yield await Promise.reject(new Groq.APIError(503, {}, 'unavailable', new Headers()))
     })
     const gemini = vi.fn(async function* () {
-      throw new GeminiModelTimeoutError('Gemini models timed out before returning text.')
+      yield await Promise.reject(new GeminiModelTimeoutError('Gemini models timed out before returning text.'))
     })
     const options = {
       ...request(new AbortController().signal),
@@ -1127,8 +1119,7 @@ describe('streaming router', () => {
     circuit.recordFailure()
     circuit.recordFailure()
     const groq = vi.fn(async function* () {
-      throw new Groq.APIError(status, {}, 'limited', new Headers())
-      yield ''
+      yield await Promise.reject(new Groq.APIError(status, {}, 'limited', new Headers()))
     })
     const gemini = vi.fn(async function* () {
       yield 'answer'
@@ -1149,9 +1140,8 @@ describe('streaming router', () => {
     const circuit = new GeminiFallbackCircuit()
     circuit.recordFailure()
     circuit.recordFailure()
-    const groq = vi.fn(async function* (options) {
-      throw new Groq.APIError(options.ultraFast ? 503 : 429, {}, 'unavailable', new Headers())
-      yield ''
+    const groq = vi.fn(async function* (options: GroqRequest) {
+      yield await Promise.reject(new Groq.APIError(options.ultraFast ? 503 : 429, {}, 'unavailable', new Headers()))
     })
     const gemini = vi.fn(async function* () {
       yield 'answer'
@@ -1180,8 +1170,7 @@ describe('streaming router', () => {
       onChunk,
       {
         groq: async function* () {
-          throw new Groq.APIError(413, {}, 'too large', new Headers())
-          yield ''
+          yield await Promise.reject(new Groq.APIError(413, {}, 'too large', new Headers()))
         },
         gemini: async function* () {
           await new Promise((resolve) => setTimeout(resolve, 6000))

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { AnswerStreamPanel } from './components/AnswerStreamPanel'
 import { CompactPillBar } from './components/CompactPillBar'
@@ -84,6 +84,10 @@ function App() {
   const [recoveryStatus, setRecoveryStatus] = useState<StreamFallback>()
   const pendingQuestion = pendingQuestions[0] ?? ''
   const [historyIndex, setHistoryIndex] = useState(-1)
+  const [displayQuestion, setDisplayQuestion] = useState('')
+  const [displayWasScreenshot, setDisplayWasScreenshot] = useState(false)
+  const [screenshotAvailable, setScreenshotAvailable] = useState(false)
+  const [hasContextTurns, setHasContextTurns] = useState(false)
   const history = useCopilotStore((state) => state.answerHistory)
   const audioPaused = useCopilotStore((state) => state.audioPaused)
   const autoAnswer = useCopilotStore((state) => state.autoAnswer)
@@ -113,26 +117,48 @@ function App() {
     outputLimited: boolean
   } | null>(null)
   const autoLockRef = useRef(autoLock)
-  autoLockRef.current = autoLock
+  useLayoutEffect(() => {
+    autoLockRef.current = autoLock
+  }, [autoLock])
   const lastQuestion = useRef('')
   const lastAutoQuestion = useRef<string | null>(null)
   const lastWasScreenshot = useRef(false)
   const lastScreenshotId = useRef<string | null>(null)
   const hotkeyHandler = useRef<(event: HotkeyEvent) => void>(() => {})
 
-  function changeHudState(state: HudState) {
-    const api = window.copilotAPI
-    if (!api) {
-      setNotice('Window controls require the desktop app.')
-      return
-    }
-    void api
-      .setHudState(state)
-      .then(() => setHudState(state))
-      .catch((error: unknown) => {
-        setNotice(error instanceof Error ? error.message : 'Unable to resize the window.')
-      })
-  }
+  const setLastQuestion = useCallback((value: string) => {
+    lastQuestion.current = value
+    setDisplayQuestion(value)
+  }, [])
+  const setLastWasScreenshot = useCallback((value: boolean) => {
+    lastWasScreenshot.current = value
+    setDisplayWasScreenshot(value)
+  }, [])
+  const setLastScreenshotId = useCallback((value: string | null) => {
+    lastScreenshotId.current = value
+    setScreenshotAvailable(Boolean(value))
+  }, [])
+  const setContextTurns = useCallback((value: Array<{ question: string; answer: string }>) => {
+    contextTurns.current = value
+    setHasContextTurns(value.length > 0)
+  }, [])
+
+  const changeHudState = useCallback(
+    (state: HudState) => {
+      const api = window.copilotAPI
+      if (!api) {
+        setNotice('Window controls require the desktop app.')
+        return
+      }
+      void api
+        .setHudState(state)
+        .then(() => setHudState(state))
+        .catch((error: unknown) => {
+          setNotice(error instanceof Error ? error.message : 'Unable to resize the window.')
+        })
+    },
+    [setNotice],
+  )
 
   function enqueueQuestion(value: string) {
     if (pendingQuestionsRef.current.length >= MAX_PENDING_QUESTIONS) {
@@ -221,8 +247,8 @@ function App() {
         setExample('')
         setShowShort(false)
         if (pendingRequest.current) {
-          lastQuestion.current = pendingRequest.current.question
-          lastWasScreenshot.current = pendingRequest.current.screenshot
+          setLastQuestion(pendingRequest.current.question)
+          setLastWasScreenshot(pendingRequest.current.screenshot)
         }
       }
       if (targetRef.current === 'short' && isFirst) setShowShort(true)
@@ -273,9 +299,9 @@ function App() {
           setContextWarning('A previous answer was shortened for later questions; the displayed answer is unchanged.')
         const turn = { question: completedQuestion, answer: streamText.current.slice(0, MAX_CONTEXT_ANSWER_CHARS) }
         if (screenshot) {
-          contextTurns.current = [turn]
+          setContextTurns([turn])
         } else {
-          contextTurns.current = [...contextTurns.current, turn].slice(-MAX_CONTEXT_TURNS)
+          setContextTurns([...contextTurns.current, turn].slice(-MAX_CONTEXT_TURNS))
         }
         setHistoryIndex(useCopilotStore.getState().answerHistory.length - 1)
         currentHistoryId.current = event.requestId
@@ -293,10 +319,10 @@ function App() {
             outputLimited: incomplete,
           })
         if (streamText.current && contextTurns.current.at(-1)?.question === lastQuestion.current) {
-          contextTurns.current = [
+          setContextTurns([
             ...contextTurns.current.slice(0, -1),
             { question: lastQuestion.current, answer: continued.slice(0, MAX_CONTEXT_ANSWER_CHARS) },
-          ]
+          ])
         }
       }
       if (
@@ -346,11 +372,11 @@ function App() {
         setShort(previous.short)
         setExample(previous.example)
         setShowShort(previous.showShort)
-        lastQuestion.current = previous.question
-        lastWasScreenshot.current = previous.screenshot
+        setLastQuestion(previous.question)
+        setLastWasScreenshot(previous.screenshot)
         setFallback(previous.fallback)
         setOutputLimited(previous.outputLimited)
-        if (previous.screenshot && targetRef.current === 'original') lastScreenshotId.current = null
+        if (previous.screenshot && targetRef.current === 'original') setLastScreenshotId(null)
       }
       if (event.metrics) setLatency(event.metrics)
       if (targetRef.current !== 'summary') {
@@ -379,12 +405,15 @@ function App() {
       removeDone()
       removeHotkey()
     }
-  }, [])
+  }, [setContextTurns, setContextWarning, setLastQuestion, setLastScreenshotId, setLastWasScreenshot, setNotice])
 
+  const startQueuedRequest = useEffectEvent((value: string) => {
+    void startRequest(false, value)
+  })
   useEffect(() => {
     if (!pendingQuestion || streaming || requestId.current || audioSource === 'combined') return
     if (!autoAnswer) return
-    void startRequest(false, pendingQuestion)
+    startQueuedRequest(pendingQuestion)
   }, [pendingQuestion, streaming, audioSource, autoAnswer])
 
   async function startOperation(
@@ -431,8 +460,8 @@ function App() {
         setShort(superseded.short)
         setExample(superseded.example)
         setShowShort(superseded.showShort)
-        lastQuestion.current = superseded.question
-        lastWasScreenshot.current = superseded.screenshot
+        setLastQuestion(superseded.question)
+        setLastWasScreenshot(superseded.screenshot)
       }
     }
     activeFallback.current = undefined
@@ -498,7 +527,7 @@ function App() {
             pendingQuestionsRef.current = pendingQuestionsRef.current.slice(1)
             setPendingQuestions(pendingQuestionsRef.current)
           }
-          lastScreenshotId.current = null
+          setLastScreenshotId(null)
           let transcriptContext =
             audioSource === 'system'
               ? useCopilotStore
@@ -526,7 +555,7 @@ function App() {
             ...(transcriptContext ? { transcriptContext } : {}),
           })
         }
-        if (capture?.kind !== 'previous') lastScreenshotId.current = id
+        if (capture?.kind !== 'previous') setLastScreenshotId(id)
         return api.analyzeScreenshot({
           requestId: id,
           mode: selectedMode,
@@ -676,9 +705,9 @@ function App() {
     pendingRequest.current = null
     previousAnswer.current = null
     currentHistoryId.current = null
-    lastQuestion.current = ''
-    lastWasScreenshot.current = false
-    lastScreenshotId.current = null
+    setLastQuestion('')
+    setLastWasScreenshot(false)
+    setLastScreenshotId(null)
     setOriginal('')
     setShort('')
     setExample('')
@@ -735,32 +764,34 @@ function App() {
         setNotice(error instanceof Error ? error.message : 'Unable to answer the speech question.'),
       )
   }
-  hotkeyHandler.current = (event) => {
-    if (event.action === 'collapse') {
-      setSettingsOpen(false)
-      setCaptureOpen(false)
-      changeHudState('pill')
+  useLayoutEffect(() => {
+    hotkeyHandler.current = (event) => {
+      if (event.action === 'collapse') {
+        setSettingsOpen(false)
+        setCaptureOpen(false)
+        changeHudState('pill')
+      }
+      if (event.action === 'answer') {
+        if (audio.active) answerBufferedQuestion(true)
+        else void startRequest(false, pendingQuestion || question)
+      }
+      if (event.action === 'screenshot') void startRequest(true, '')
+      if (event.action === 'pause-audio' && audio.active) audio.setPaused(!audioPaused)
+      if (event.action === 'lock-answer') setAnswerLocked((locked) => !locked)
+      if (event.action === 'condense') {
+        setTab('live')
+        rewrite()
+      }
+      if (event.action === 'click-through') {
+        setClickThrough(Boolean(event.enabled))
+        setNotice(
+          event.enabled
+            ? 'Click-through is on. Use its configured shortcut to restore interaction.'
+            : 'Click-through is off.',
+        )
+      }
     }
-    if (event.action === 'answer') {
-      if (audio.active) answerBufferedQuestion(true)
-      else void startRequest(false, pendingQuestion || question)
-    }
-    if (event.action === 'screenshot') void startRequest(true, '')
-    if (event.action === 'pause-audio' && audio.active) audio.setPaused(!audioPaused)
-    if (event.action === 'lock-answer') setAnswerLocked((locked) => !locked)
-    if (event.action === 'condense') {
-      setTab('live')
-      rewrite()
-    }
-    if (event.action === 'click-through') {
-      setClickThrough(Boolean(event.enabled))
-      setNotice(
-        event.enabled
-          ? 'Click-through is on. Use its configured shortcut to restore interaction.'
-          : 'Click-through is off.',
-      )
-    }
-  }
+  })
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -772,7 +803,7 @@ function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [changeHudState])
 
   const sections = answerSections(original)
   const displayedAnswer = [
@@ -1027,7 +1058,7 @@ function App() {
             </div>
           )}
           <div className="expanded-title">
-            <strong>{lastQuestion.current || 'Answer'}</strong>
+            <strong>{displayQuestion || 'Answer'}</strong>
             {fallback && (
               <span>
                 {fallback === 'groq-fast'
@@ -1041,9 +1072,9 @@ function App() {
               Clear answer
             </button>
             <button
-              disabled={streaming || (contextTurns.current.length === 0 && transcriptContextCount === 0)}
+              disabled={streaming || (!hasContextTurns && transcriptContextCount === 0)}
               onClick={() => {
-                contextTurns.current = []
+                setContextTurns([])
                 useCopilotStore.getState().clearTranscriptContext()
                 setNotice('Conversation context cleared for future questions.')
               }}
@@ -1079,9 +1110,9 @@ function App() {
                 setFallback(entry.fallback)
                 setOutputLimited(Boolean(entry.outputLimited))
                 currentHistoryId.current = entry.id
-                lastQuestion.current = entry.question
-                lastWasScreenshot.current = entry.screenshot
-                if (entry.id !== lastScreenshotId.current) lastScreenshotId.current = null
+                setLastQuestion(entry.question)
+                setLastWasScreenshot(entry.screenshot)
+                if (entry.id !== lastScreenshotId.current) setLastScreenshotId(null)
               }}
             >
               Prev
@@ -1104,9 +1135,9 @@ function App() {
                 setFallback(entry.fallback)
                 setOutputLimited(Boolean(entry.outputLimited))
                 currentHistoryId.current = entry.id
-                lastQuestion.current = entry.question
-                lastWasScreenshot.current = entry.screenshot
-                if (entry.id !== lastScreenshotId.current) lastScreenshotId.current = null
+                setLastQuestion(entry.question)
+                setLastWasScreenshot(entry.screenshot)
+                if (entry.id !== lastScreenshotId.current) setLastScreenshotId(null)
               }}
             >
               Next
@@ -1154,17 +1185,13 @@ function App() {
             answer={displayedAnswer}
             status={responseStatus}
             streaming={liveStreaming}
-            canCondense={Boolean(lastQuestion.current && original)}
+            canCondense={Boolean(displayQuestion && original)}
             outputLimited={outputLimited}
-            canContinue={
-              !liveStreaming && !showShort && Boolean(!lastWasScreenshot.current || lastScreenshotId.current)
-            }
+            canContinue={!liveStreaming && !showShort && (!displayWasScreenshot || screenshotAvailable)}
             onContinue={continueAnswer}
             onCondense={() => rewrite()}
             onAnother={() => rewrite('another-example')}
-            canDeepen={Boolean(
-              lastQuestion.current && original && (!lastWasScreenshot.current || lastScreenshotId.current),
-            )}
+            canDeepen={Boolean(displayQuestion && original && (!displayWasScreenshot || screenshotAvailable))}
             onDeepen={() => {
               setTier('deep')
               if (lastWasScreenshot.current && lastScreenshotId.current)

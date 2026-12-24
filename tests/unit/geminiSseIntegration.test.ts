@@ -65,7 +65,7 @@ describe('Gemini SDK stream recovery', () => {
       output,
       {
         groq: async function* () {
-          throw new Groq.APIError(429, {}, 'limited', new Headers())
+          yield await Promise.reject(new Groq.APIError(429, {}, 'limited', new Headers()))
         },
         gemini: streamGemini,
       },

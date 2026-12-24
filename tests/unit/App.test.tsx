@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import * as React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from '../../src/App'
+import { SettingsDrawer } from '../../src/components/SettingsDrawer'
 import { useCopilotStore } from '../../src/store/useCopilotStore'
 import type {
   HotkeyEvent,
@@ -453,6 +454,28 @@ describe('overlay workspace', () => {
     await act(async () => vi.advanceTimersByTimeAsync(1500))
     expect(screen.queryByText('Provider unavailable.')).toBeNull()
     expect(screen.getByText('FAILED')).toBeTruthy()
+  })
+
+  it('clears unsaved provider keys when settings close and reopen', () => {
+    delete window.copilotAPI
+    const props = {
+      onClose: vi.fn(),
+      onNotice: vi.fn(),
+      notice: '',
+      profileData: null,
+      onProfileData: vi.fn(),
+      autoLock: true,
+      onAutoLock: vi.fn(),
+    }
+    const { rerender } = render(<SettingsDrawer {...props} open />)
+    fireEvent.change(screen.getByLabelText('Groq API key'), { target: { value: 'test-groq' } })
+    fireEvent.change(screen.getByLabelText('Gemini API key'), { target: { value: 'test-gemini' } })
+    fireEvent.change(screen.getByLabelText('Deepgram API key'), { target: { value: 'test-deepgram' } })
+    rerender(<SettingsDrawer {...props} open={false} />)
+    rerender(<SettingsDrawer {...props} open />)
+    expect((screen.getByLabelText('Groq API key') as HTMLInputElement).value).toBe('')
+    expect((screen.getByLabelText('Gemini API key') as HTMLInputElement).value).toBe('')
+    expect((screen.getByLabelText('Deepgram API key') as HTMLInputElement).value).toBe('')
   })
 
   it('offers a retry for an unanswered text request with its original question and mode', async () => {
