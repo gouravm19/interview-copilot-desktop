@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { AnswerStreamPanel } from './components/AnswerStreamPanel'
 import { CompactPillBar } from './components/CompactPillBar'
@@ -37,10 +37,22 @@ type StreamTarget = 'original' | 'continuation' | 'short' | 'example' | 'summary
 type Tab = 'live' | 'meeting'
 const MAX_PENDING_QUESTIONS = 5
 
+function useTransientNotice() {
+  const [message, setMessage] = useState('')
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const show = useCallback((value: string) => {
+    clearTimeout(timer.current)
+    setMessage(value)
+    timer.current = value ? setTimeout(() => setMessage(''), 3000) : undefined
+  }, [])
+  return [message, show] as const
+}
+
 function App() {
   const [mode, setMode] = useState<AnswerMode>('concise')
   const [question, setQuestion] = useState('')
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useTransientNotice()
   const [opacity, setOpacity] = useState(1)
   const [clickThrough, setClickThrough] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -58,14 +70,15 @@ function App() {
   const [summary, setSummary] = useState('')
   const [meetingRefresh, setMeetingRefresh] = useState(0)
   const [streaming, setStreaming] = useState(false)
+  const [retryText, setRetryText] = useState<{ question: string; mode: AnswerMode; tier: ModelTier } | null>(null)
   const [streamTarget, setStreamTarget] = useState<StreamTarget>('original')
   const [responseStatus, setResponseStatus] = useState('Waiting')
   const [latency, setLatency] = useState<Partial<LatencyTelemetry>>({})
   const [answerLocked, setAnswerLocked] = useState(false)
   const [autoLock, setAutoLock] = useState(true)
   const [pendingQuestions, setPendingQuestions] = useState<string[]>([])
-  const [queueWarning, setQueueWarning] = useState('')
-  const [contextWarning, setContextWarning] = useState('')
+  const [queueWarning, setQueueWarning] = useTransientNotice()
+  const [contextWarning, setContextWarning] = useTransientNotice()
   const [outputLimited, setOutputLimited] = useState(false)
   const [fallback, setFallback] = useState<StreamFallback>()
   const [recoveryStatus, setRecoveryStatus] = useState<StreamFallback>()
@@ -286,6 +299,31 @@ function App() {
           ]
         }
       }
+      if (
+        event.status !== 'completed' &&
+        targetRef.current === 'original' &&
+        pendingRequest.current &&
+        streamText.current
+      ) {
+        const current = pendingRequest.current
+        useCopilotStore.getState().addAnswer({
+          id: event.requestId,
+          question: current.question,
+          answer: streamText.current,
+          shortAnswer: '',
+          example: '',
+          mode: current.mode,
+          tier: current.tier,
+          screenshot: current.screenshot,
+          interrupted: true,
+          fallback: activeFallback.current,
+          outputLimited: true,
+          timestamp: new Date().toISOString(),
+        })
+        currentHistoryId.current = event.requestId
+        setHistoryIndex(useCopilotStore.getState().answerHistory.length - 1)
+        setOutputLimited(true)
+      }
       if (event.status === 'completed' && currentHistoryId.current && streamText.current) {
         if (targetRef.current === 'short')
           useCopilotStore.getState().updateAnswer(currentHistoryId.current, { shortAnswer: streamText.current })
@@ -300,6 +338,7 @@ function App() {
         event.status !== 'completed' &&
         targetRef.current !== 'summary' &&
         targetRef.current !== 'continuation' &&
+        !(targetRef.current === 'original' && streamText.current) &&
         previousAnswer.current
       ) {
         const previous = previousAnswer.current
@@ -320,7 +359,18 @@ function App() {
         )
       }
       if (event.status === 'cancelled') setNotice('Answer generation cancelled.')
-      if (event.status === 'error') setNotice(event.error || 'Answer generation failed.')
+      if (event.status === 'error') {
+        setNotice(event.error || 'Answer generation failed.')
+        if (
+          targetRef.current === 'original' &&
+          !streamText.current &&
+          pendingRequest.current &&
+          !pendingRequest.current.screenshot
+        ) {
+          const { question: failedQuestion, mode: failedMode, tier: failedTier } = pendingRequest.current
+          setRetryText({ question: failedQuestion, mode: failedMode, tier: failedTier })
+        }
+      }
       setMeetingRefresh((value) => value + 1)
     })
     const removeHotkey = api.onHotkeyTriggered((event) => hotkeyHandler.current(event))
@@ -355,6 +405,7 @@ function App() {
       return
     }
     onReady?.()
+    setRetryText(null)
     if (requestId.current && targetRef.current === 'continuation' && streamText.current) {
       const continued = `${continuationBase.current}\n\n${streamText.current}`
       if (currentHistoryId.current)
@@ -419,6 +470,7 @@ function App() {
     capture?: ScreenshotRequest['capture'],
     selectedTier = tier,
     prioritizeCurrent = false,
+    selectedMode = mode,
   ) {
     const api = window.copilotAPI
     if (!api) {
@@ -466,7 +518,7 @@ function App() {
           return api.startTextStream({
             requestId: id,
             question: text,
-            mode,
+            mode: selectedMode,
             ultraFast: selectedTier === 'fast',
             tier: selectedTier,
             answerLength,
@@ -477,7 +529,7 @@ function App() {
         if (capture?.kind !== 'previous') lastScreenshotId.current = id
         return api.analyzeScreenshot({
           requestId: id,
-          mode,
+          mode: selectedMode,
           capture,
           answerLength,
           tier: capture?.kind === 'previous' ? 'deep' : undefined,
@@ -523,7 +575,7 @@ function App() {
         pendingRequest.current = {
           question: screenshot ? 'The question in the analyzed screenshot; use the answer as context.' : text,
           screenshot,
-          mode,
+          mode: selectedMode,
           tier: selectedTier,
         }
       },
@@ -633,6 +685,7 @@ function App() {
     setShowShort(false)
     setFallback(undefined)
     setOutputLimited(false)
+    setRetryText(null)
     setRecoveryStatus(undefined)
     setHistoryIndex(history.length)
     setAnswerLocked(false)
@@ -838,6 +891,10 @@ function App() {
                   audioActive={audio.active}
                   audioPending={audio.pending}
                   audioSource={audioSource}
+                  microphones={audio.microphones}
+                  microphoneId={audio.microphoneId}
+                  onMicrophone={audio.setMicrophoneId}
+                  onRefreshMicrophones={() => void audio.refreshMicrophones()}
                   onAudioSource={(source) => {
                     setAudioSource(source)
                     if (source === 'combined') useCopilotStore.getState().setAutoAnswer(false)
@@ -1078,6 +1135,20 @@ function App() {
               <strong>⚡ Quick Speak</strong>
               <ReactMarkdown>{sections.short}</ReactMarkdown>
             </section>
+          )}
+          {retryText && (
+            <div className="notice">
+              <span>No answer was received.</span>
+              <button
+                type="button"
+                disabled={liveStreaming}
+                onClick={() =>
+                  void startRequest(false, retryText.question, undefined, retryText.tier, false, retryText.mode)
+                }
+              >
+                Retry question
+              </button>
+            </div>
           )}
           <AnswerStreamPanel
             answer={displayedAnswer}

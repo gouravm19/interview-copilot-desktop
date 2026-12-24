@@ -90,4 +90,47 @@ describe('Groq SDK HTTP errors', () => {
     })
     await expect(stream.next()).rejects.toMatchObject({ status: 413 })
   })
+
+  it('streams text and reports final usage with the installed SDK', async () => {
+    let payload: unknown
+    server = createServer((request, response) => {
+      let body = ''
+      request.on('data', (chunk: Buffer) => (body += chunk.toString()))
+      request.on('end', () => {
+        payload = JSON.parse(body)
+        response.writeHead(200, { 'content-type': 'text/event-stream' })
+        response.write('data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}\n\n')
+        response.write('data: {"choices":[{"delta":{"content":" there"},"finish_reason":"stop"}]}\n\n')
+        response.end(
+          'data: {"choices":[],"x_groq":{"usage":{"prompt_tokens":12,"completion_tokens":4}}}\n\ndata: [DONE]\n\n',
+        )
+      })
+    })
+    await new Promise<void>((resolve) => server?.listen(0, '127.0.0.1', resolve))
+    vi.stubEnv('GROQ_BASE_URL', `http://127.0.0.1:${(server.address() as AddressInfo).port}`)
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+    const chunks: string[] = []
+    for await (const chunk of streamGroq({
+      apiKey: 'test-key',
+      system: 'system',
+      question: 'question',
+      ultraFast: true,
+      signal: new AbortController().signal,
+    }))
+      chunks.push(chunk)
+    expect(chunks).toEqual(['Hello', ' there'])
+    expect(payload).toMatchObject({
+      model: 'openai/gpt-oss-20b',
+      reasoning_effort: 'low',
+      stream_options: { include_usage: true },
+      messages: [
+        { role: 'system', content: 'system' },
+        { role: 'user', content: 'question' },
+      ],
+    })
+    expect(log).toHaveBeenCalledWith(
+      'Groq completion usage:',
+      expect.objectContaining({ finish_reason: 'stop', prompt_tokens: 12, completion_tokens: 4 }),
+    )
+  })
 })

@@ -3,7 +3,7 @@ import { ApiError } from '@google/genai'
 import Groq from 'groq-sdk'
 import type { LatencyTelemetry, ModelTier, StreamFallback } from '../../src/types/ipc'
 import { rateLimitHeaders, streamGroq, type GroqRequest } from './groqService'
-import { streamGemini, type GeminiChunk, type GeminiRequest } from './geminiVisionService'
+import { GeminiModelTimeoutError, streamGemini, type GeminiChunk, type GeminiRequest } from './geminiVisionService'
 
 export interface RouterRequest {
   groqKey?: string
@@ -25,7 +25,7 @@ export interface RouterRequest {
   maxOutputTokens?: number
   onOutputLimit?: () => void
   onFastFallback?: (reason: string) => void
-  onRecovery?: (kind: StreamFallback, reason: string, compacted: boolean) => void
+  onRecovery?: (kind: StreamFallback, reason: string, compacted: boolean, warning?: 'groq-auth') => void
   signal: AbortSignal
 }
 
@@ -40,6 +40,8 @@ class GeminiFirstTextTimeout extends Error {}
 class GeminiDeepTimeout extends GeminiFirstTextTimeout {}
 class GeminiFallbackTimeout extends GeminiFirstTextTimeout {}
 class EmptyGroqResponse extends Error {}
+class MissingGroqKey extends Error {}
+class GeminiAlreadyStarted extends Error {}
 
 export class GeminiFallbackCircuit {
   private failures = 0
@@ -107,7 +109,8 @@ function providerCode(value: unknown): string | undefined {
 function failureDetails(error: unknown): { reason: string; status?: number; errorCode: string } {
   if (error instanceof FirstTokenTimeout)
     return { reason: 'first-text timeout after 2.5 seconds', errorCode: 'TIMEOUT' }
-  if (error instanceof GeminiFirstTextTimeout) return { reason: error.message, errorCode: 'TIMEOUT' }
+  if (error instanceof GeminiFirstTextTimeout || error instanceof GeminiModelTimeoutError)
+    return { reason: error.message, errorCode: 'TIMEOUT' }
   if (error instanceof EmptyGroqResponse) return { reason: 'returned no text', errorCode: 'EMPTY_RESPONSE' }
   if (error instanceof Groq.APIConnectionTimeoutError) return { reason: 'connection timeout', errorCode: 'TIMEOUT' }
   if (error instanceof Groq.APIError || error instanceof ApiError) {
@@ -126,11 +129,15 @@ function failureDetails(error: unknown): { reason: string; status?: number; erro
 
 function canTryGemini(error: unknown): boolean {
   return (
+    error instanceof MissingGroqKey ||
     error instanceof EmptyGroqResponse ||
     error instanceof FirstTokenTimeout ||
     error instanceof Groq.APIConnectionTimeoutError ||
     (error instanceof Groq.APIError &&
-      (error.status === 413 || error.status === 429 || (error.status >= 500 && error.status <= 599)))
+      (error.status === 401 ||
+        error.status === 413 ||
+        error.status === 429 ||
+        (error.status >= 500 && error.status <= 599)))
   )
 }
 
@@ -180,6 +187,174 @@ export async function routeStream(
   circuit: GeminiFallbackCircuit = geminiFallbackCircuit,
   cooldown: GroqSmartCooldown = groqSmartCooldown,
 ): Promise<LatencyTelemetry> {
+  if (request.liveQuestion && !request.imageDataUrl && request.provider !== 'gemini' && request.tier !== 'deep')
+    return raceLiveText(request, onChunk, providers, circuit, cooldown)
+  return routeSequential(request, onChunk, providers, circuit, cooldown)
+}
+
+function raceLiveText(
+  request: RouterRequest,
+  onChunk: (text: string, ttftMs: number | null, replace?: boolean) => void,
+  providers: Providers,
+  circuit: GeminiFallbackCircuit,
+  cooldown: GroqSmartCooldown,
+): Promise<LatencyTelemetry> {
+  const started = performance.now()
+  const primaryController = new AbortController()
+  const hedgeController = new AbortController()
+  let geminiStarted = false
+  let geminiActive = false
+  let winner: 'primary' | 'hedge' | undefined
+  let firstTextMs: number | null = null
+  let finished = false
+  let primaryDone = false
+  let hedgeStarted = false
+  let hedgeDone = false
+  let primaryError: unknown
+  let hedgeError: unknown
+
+  const coordinatedProviders: Providers = {
+    ...providers,
+    gemini: (options) => {
+      if (geminiStarted)
+        return (async function* (): AsyncGenerator<GeminiChunk> {
+          throw new GeminiAlreadyStarted('Gemini is already handling this request.')
+        })()
+      geminiStarted = true
+      return (async function* (): AsyncGenerator<GeminiChunk> {
+        geminiActive = true
+        try {
+          yield* providers.gemini(options)
+        } finally {
+          geminiActive = false
+        }
+      })()
+    },
+  }
+
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(hedgeTimer)
+      clearTimeout(deadlineTimer)
+      request.signal.removeEventListener('abort', onAbort)
+    }
+    const fail = (error: unknown) => {
+      if (finished) return
+      finished = true
+      cleanup()
+      primaryController.abort()
+      hedgeController.abort()
+      reject(error)
+    }
+    const onAbort = () => fail(new DOMException('Request cancelled.', 'AbortError'))
+    const emitFrom = (source: 'primary' | 'hedge') => (text: string, _ttft: number | null, replace?: boolean) => {
+      if (finished || request.signal.aborted || (winner && winner !== source) || !text) return
+      if (!winner) {
+        winner = source
+        firstTextMs = performance.now() - started
+        clearTimeout(hedgeTimer)
+        clearTimeout(deadlineTimer)
+        if (source === 'primary') hedgeController.abort()
+        else {
+          primaryController.abort()
+          request.onRecovery?.('gemini-fallback', 'Parallel Gemini response', false)
+        }
+        if (replace) onChunk(text, firstTextMs, true)
+        else onChunk(text, firstTextMs)
+      } else {
+        if (replace) onChunk(text, null, true)
+        else onChunk(text, null)
+      }
+    }
+    const settled = (source: 'primary' | 'hedge', error?: unknown) => {
+      if (finished) return
+      if (source === 'primary') {
+        primaryDone = true
+        primaryError = error
+      } else {
+        hedgeDone = true
+        hedgeError = error
+      }
+      if (winner === source) {
+        if (error !== undefined) fail(error)
+        else if (firstTextMs === null) fail(new Error('The provider returned no text.'))
+        else {
+          finished = true
+          cleanup()
+          resolve({ ttftMs: firstTextMs, totalMs: performance.now() - started })
+        }
+      } else if (!winner && primaryDone && (!hedgeStarted || hedgeDone)) {
+        fail(primaryError instanceof GeminiAlreadyStarted ? hedgeError : (primaryError ?? hedgeError))
+      }
+    }
+    const guardedRecovery: RouterRequest['onRecovery'] = (kind, reason, compacted, warning) => {
+      if (finished || (winner && winner !== 'primary')) return
+      if (kind === 'gemini-fallback' && hedgeStarted) {
+        if (warning) request.onRecovery?.(kind, reason, false, warning)
+        return
+      }
+      if (warning) request.onRecovery?.(kind, reason, compacted, warning)
+      else request.onRecovery?.(kind, reason, compacted)
+    }
+    const guardedOutputLimit = (source: 'primary' | 'hedge') => () => {
+      if (!finished && winner === source) request.onOutputLimit?.()
+    }
+    const hedgeTimer = setTimeout(() => {
+      if (finished || winner || geminiStarted || !request.geminiKey || circuit.remainingMs() > 0) return
+      hedgeStarted = true
+      void routeSequential(
+        {
+          ...request,
+          provider: 'gemini',
+          signal: hedgeController.signal,
+          onRecovery: undefined,
+          onOutputLimit: guardedOutputLimit('hedge'),
+        },
+        emitFrom('hedge'),
+        coordinatedProviders,
+        circuit,
+        cooldown,
+        true,
+      ).then(
+        () => settled('hedge'),
+        (error: unknown) => settled('hedge', error),
+      )
+    }, 1000)
+    const deadlineTimer = setTimeout(() => {
+      if (geminiActive) circuit.recordFailure()
+      fail(new Error('No AI provider returned text within 8 seconds. Please retry.'))
+    }, 8000)
+    request.signal.addEventListener('abort', onAbort, { once: true })
+    if (request.signal.aborted) {
+      onAbort()
+      return
+    }
+    void routeSequential(
+      {
+        ...request,
+        signal: primaryController.signal,
+        onRecovery: guardedRecovery,
+        onOutputLimit: guardedOutputLimit('primary'),
+      },
+      emitFrom('primary'),
+      coordinatedProviders,
+      circuit,
+      cooldown,
+    ).then(
+      () => settled('primary'),
+      (error: unknown) => settled('primary', error),
+    )
+  })
+}
+
+async function routeSequential(
+  request: RouterRequest,
+  onChunk: (text: string, ttftMs: number | null, replace?: boolean) => void,
+  providers: Providers,
+  circuit: GeminiFallbackCircuit,
+  cooldown: GroqSmartCooldown,
+  hedgedFallback = false,
+): Promise<LatencyTelemetry> {
   const started = performance.now()
   let ttftMs: number | null = null
   let hop = request.retryAfter413 ? 1 : 0
@@ -222,8 +397,8 @@ export async function routeStream(
       model: deep && !request.imageDataUrl ? 'gemini-3.6-flash' : request.geminiModel,
       fallbackModel: deep && !request.imageDataUrl ? 'gemini-4-hydrogen' : request.geminiFallbackModel,
       fastFailOverload:
-        (fallback && Boolean(request.liveQuestion)) ||
-        (deep && !request.imageDataUrl && Boolean(request.groqKey && request.fastFallbackSystem !== undefined)),
+        deep && !request.imageDataUrl && Boolean(request.groqKey && request.fastFallbackSystem !== undefined),
+      firstTextTimeoutMs: fallback && request.liveQuestion ? 3000 : undefined,
       maxOutputTokens: request.maxOutputTokens,
       onOutputLimit: request.onOutputLimit,
       onModelAttempt: (event) => {
@@ -245,7 +420,7 @@ export async function routeStream(
         request.signal,
         timeoutMs,
         fallback && request.liveQuestion
-          ? new GeminiFallbackTimeout('Gemini fallback did not return text within 5.5 seconds.')
+          ? new GeminiFallbackTimeout('Gemini fallback did not return text within 30 seconds.')
           : timeoutMs === 6500
             ? new GeminiDeepTimeout('Gemini Deep did not return text within 6.5 seconds.')
             : new GeminiFirstTextTimeout(
@@ -278,7 +453,9 @@ export async function routeStream(
         request.liveQuestion &&
         !request.signal.aborted &&
         ttftMs === null &&
-        (error instanceof GeminiFallbackTimeout || (error instanceof ApiError && error.status === 503))
+        (error instanceof GeminiFallbackTimeout ||
+          error instanceof GeminiModelTimeoutError ||
+          (error instanceof ApiError && error.status === 503))
       )
         circuit.recordFailure()
       throw error
@@ -296,7 +473,7 @@ export async function routeStream(
     context = request.context,
   ) => {
     if (request.signal.aborted) throw new DOMException('Request cancelled.', 'AbortError')
-    if (!request.groqKey) throw new Error('Groq API key is required for text requests.')
+    if (!request.groqKey) throw new MissingGroqKey('Groq API key is required for text requests.')
     const currentHop = ++hop
     const model = ultraFast ? 'openai/gpt-oss-20b' : 'openai/gpt-oss-120b'
     const attemptStarted = performance.now()
@@ -346,8 +523,8 @@ export async function routeStream(
     await gemini(
       Boolean(request.imageDataUrl && request.tier === 'deep'),
       undefined,
-      false,
-      request.imageDataUrl ? 'Screenshot analysis' : 'Manual Gemini selection',
+      hedgedFallback,
+      request.imageDataUrl ? 'Screenshot analysis' : hedgedFallback ? 'Parallel Gemini response' : 'Manual Gemini selection',
     )
   } else if (request.tier === 'deep') {
     if (!request.groqKey || request.fastFallbackSystem === undefined) {
@@ -421,20 +598,50 @@ export async function routeStream(
       }
       let lastError = error
       const recoverySystem = request.fastFallbackSystem
+      const recoveryContext = request.fastFallbackContext ?? request.context
+      const canShorten =
+        recoverySystem !== undefined &&
+        recoverySystem.length + (recoveryContext?.length ?? 0) < fallbackSystem.length + (fallbackContext?.length ?? 0)
       const smartRecovery = Boolean(
-        !cooling && request.liveQuestion && mode === 'smart' && recoverySystem !== undefined && canTryFast(error),
+        !cooling &&
+        request.liveQuestion &&
+        mode === 'smart' &&
+        recoverySystem !== undefined &&
+        canTryFast(error) &&
+        (!(error instanceof Groq.APIError && error.status === 413) || canShorten),
       )
       if (
+        request.liveQuestion &&
+        mode === 'fast' &&
         error instanceof Groq.APIError &&
         error.status === 413 &&
         recoverySystem !== undefined &&
-        recoverySystem.length + (request.fastFallbackContext?.length ?? 0) >=
-          request.system.length + (request.context?.length ?? 0)
-      )
-        throw error
-      if (!smartRecovery && error instanceof Groq.APIError && (error.status === 413 || error.status === 429)) {
-        fallbackSystem = recoverySystem ?? fallbackSystem
-        fallbackContext = request.fastFallbackContext ?? fallbackContext
+        canShorten
+      ) {
+        fallbackSystem = recoverySystem
+        fallbackContext = recoveryContext
+        const reason = `Groq Fast ${failureDetails(error).reason}`
+        request.onRecovery?.('groq-fast-recovery', reason, true)
+        try {
+          await groq(fallbackSystem, true, true, reason, fallbackContext)
+          if (request.signal.aborted) throw new DOMException('Request cancelled.', 'AbortError')
+          if (ttftMs === null) throw new Error('The provider returned no text.')
+          return { ttftMs, totalMs: performance.now() - started }
+        } catch (fastError) {
+          if (request.signal.aborted) throw new DOMException('Request cancelled.', 'AbortError')
+          if (ttftMs !== null) throw fastError
+          lastError = fastError
+        }
+      }
+      if (
+        !smartRecovery &&
+        error instanceof Groq.APIError &&
+        (error.status === 413 || error.status === 429) &&
+        recoverySystem !== undefined &&
+        canShorten
+      ) {
+        fallbackSystem = recoverySystem
+        fallbackContext = recoveryContext
       }
       if (smartRecovery && recoverySystem !== undefined) {
         const compacted = error instanceof Groq.APIError && (error.status === 413 || error.status === 429)
@@ -469,8 +676,17 @@ export async function routeStream(
           throw new Error('Groq returned no text. Add a Gemini API key to enable fallback, or try again.')
         console.warn('Groq returned no text; trying Gemini fallback.')
       }
-      if (!request.geminiKey) throw lastError
-      if (request.liveQuestion) {
+      const isGroqAuth = (failure: unknown) =>
+        failure instanceof MissingGroqKey || (failure instanceof Groq.APIError && failure.status === 401)
+      const authFailure = isGroqAuth(lastError)
+      if (!request.geminiKey) {
+        if (authFailure)
+          throw new Error('Groq API key is missing or rejected, and a Gemini API key is required for fallback.')
+        throw lastError
+      }
+      const isGroqLimit = (failure: unknown) =>
+        failure instanceof Groq.APIError && (failure.status === 413 || failure.status === 429)
+      if (request.liveQuestion && !authFailure && !isGroqLimit(error) && !isGroqLimit(lastError)) {
         const remaining = circuit.remainingMs()
         if (remaining > 0) {
           const reason = `Gemini fallback cooldown (${Math.ceil(remaining / 1000)} seconds remaining)`
@@ -488,13 +704,24 @@ export async function routeStream(
           throw new Error(`${reason}. Try again later or select a different mode.`)
         }
       }
-      const reason = `Groq ${smartRecovery ? 'Fast recovery' : mode === 'fast' ? 'Fast' : 'Smart'} ${failureDetails(lastError).reason}`
-      request.onRecovery?.(
-        'gemini-fallback',
-        reason,
-        fallbackSystem !== request.system || fallbackContext !== request.context,
-      )
-      await gemini(false, request.liveQuestion ? 5500 : 30_000, true, reason, fallbackSystem, fallbackContext)
+      const reason = authFailure
+        ? lastError instanceof MissingGroqKey
+          ? 'Groq API key is missing'
+          : 'Groq API key was rejected (HTTP 401)'
+        : `Groq ${smartRecovery ? 'Fast recovery' : mode === 'fast' ? 'Fast' : 'Smart'} ${failureDetails(lastError).reason}`
+      const isRateLimit = (failure: unknown) =>
+        failure instanceof Groq.APIError &&
+        (failure.status === 429 || (failure.status === 413 && providerCode(failure.error) === 'rate_limit_exceeded'))
+      if (authFailure || isRateLimit(error) || isRateLimit(lastError))
+        log({
+          event: 'fallback-transition',
+          transition: authFailure ? 'groq_auth_error -> gemini_fallback' : 'groq_rate_limit -> gemini_fallback',
+          reason,
+        })
+      const compacted = fallbackSystem !== request.system || fallbackContext !== request.context
+      if (authFailure) request.onRecovery?.('gemini-fallback', reason, compacted, 'groq-auth')
+      else request.onRecovery?.('gemini-fallback', reason, compacted)
+      await gemini(false, 30_000, true, reason, fallbackSystem, fallbackContext)
     }
   }
   if (request.signal.aborted) throw new DOMException('Request cancelled.', 'AbortError')

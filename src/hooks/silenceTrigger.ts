@@ -3,6 +3,7 @@ import { MAX_QUESTION_CHARS } from '../types/limits'
 export interface QuestionTriggerMetadata {
   continuationOf?: string
   manual?: boolean
+  provisional?: boolean
 }
 
 interface Options {
@@ -10,6 +11,7 @@ interface Options {
   autoEnabled?: () => boolean
   allowContinuation?: () => boolean
   onOverflow?: () => void
+  onInterimUsed?: () => void
 }
 
 function unfinished(text: string): boolean {
@@ -33,69 +35,123 @@ export function createSilenceTrigger(
   options: Options = {},
 ) {
   let segments: Array<{ text: string; start?: number }> = []
-  let interimPending = false
+  let interim: { text: string; start?: number } | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
   let continuationOf: string | undefined
   let continuationCandidate = false
   let warnedOverflow = false
+  let rejectedQuestion: string | undefined
   let lastSubmitted:
     { text: string; at: number; lastSegment?: { text: string; start?: number }; retried: boolean } | undefined
+  let lastProvisional:
+    { segment: { text: string; start?: number }; question: string; prefix: string; at: number } | undefined
 
   const cancelTimer = () => {
     clearTimeout(timer)
     timer = undefined
   }
-  const text = () =>
-    segments
+  const text = (includeInterim = false) => {
+    const parts = [...segments]
+    if (includeInterim && interim) {
+      const index = interim.start === undefined ? -1 : parts.findIndex((segment) => segment.start === interim?.start)
+      if (index >= 0) parts[index] = interim
+      else parts.push(interim)
+    }
+    return parts
       .map((segment) => segment.text)
       .join(' ')
       .trim()
+  }
   const clear = () => {
     cancelTimer()
     segments = []
-    interimPending = false
+    interim = undefined
     continuationOf = undefined
     continuationCandidate = false
     warnedOverflow = false
+    rejectedQuestion = undefined
     lastSubmitted = undefined
+    lastProvisional = undefined
   }
-  const flush = (manual = false): boolean => {
-    const question = text()
-    if (!question || interimPending) return false
+  const flush = (manual = false, includeInterim = false): boolean => {
+    const provisional = includeInterim ? interim : undefined
+    const question = text(includeInterim) || (manual ? rejectedQuestion : undefined)
+    if (!question || (interim && !includeInterim)) return false
     if (question.length > MAX_QUESTION_CHARS) {
       if (!warnedOverflow) options.onOverflow?.()
       warnedOverflow = true
       return false
     }
     cancelTimer()
-    const lastSegment = segments.at(-1)
+    const lastSegment = provisional ?? segments.at(-1)
     const previous = continuationOf
+    const prefix = provisional ? question.slice(0, -provisional.text.length).trim() : ''
     segments = []
+    interim = undefined
     continuationOf = undefined
     continuationCandidate = false
     warnedOverflow = false
     const metadata: QuestionTriggerMetadata = {
       ...(previous ? { continuationOf: previous } : {}),
       ...(manual ? { manual: true } : {}),
+      ...(provisional ? { provisional: true } : {}),
     }
     const accepted = Object.keys(metadata).length ? onQuestion(question, metadata) : onQuestion(question)
-    if (accepted !== false) lastSubmitted = { text: question, at: Date.now(), lastSegment, retried: Boolean(previous) }
+    if (accepted !== false) {
+      rejectedQuestion = undefined
+      lastSubmitted = { text: question, at: Date.now(), lastSegment, retried: Boolean(previous) }
+      if (provisional) {
+        lastProvisional = { segment: provisional, question, prefix, at: Date.now() }
+        options.onInterimUsed?.()
+      }
+    } else {
+      rejectedQuestion = question
+    }
     return accepted !== false
   }
   const schedule = () => {
     cancelTimer()
-    const question = text()
-    if (!question || interimPending || options.autoEnabled?.() === false) return
-    const delay = (options.getDelayMs?.() ?? 2000) + (unfinished(question) ? 1000 : 0)
+    const question = text(true)
+    if (!question || options.autoEnabled?.() === false) return
+    const delay = (options.getDelayMs?.() ?? 2000) + (unfinished(question) ? 1000 : 0) + (interim ? 3000 : 0)
     timer = setTimeout(() => {
       timer = undefined
-      flush()
+      flush(false, true)
     }, delay)
   }
   const onTranscript = (value: string, isFinal: boolean, start?: number) => {
     const current = value.trim()
     if (!current) return
+    if (!isFinal && interim?.text === current && interim.start === start) return
+    if (lastProvisional && Date.now() - lastProvisional.at <= 15_000) {
+      const previous = lastProvisional
+      const normalized = (value: string) =>
+        value
+          .toLowerCase()
+          .replace(/[^\p{L}\p{N}]+/gu, ' ')
+          .trim()
+      const sameSegment =
+        start !== undefined
+          ? start === previous.segment.start
+          : previous.segment.start === undefined && normalized(current) === normalized(previous.segment.text)
+      if (sameSegment) {
+        if (segments.length || interim) {
+          if (isFinal) lastProvisional = undefined
+          return
+        }
+        if (normalized(current) === normalized(previous.segment.text)) {
+          if (isFinal) lastProvisional = undefined
+          return
+        }
+        if (previous.prefix) segments = [{ text: previous.prefix }]
+        continuationOf = previous.question
+        lastProvisional = undefined
+      }
+    } else {
+      lastProvisional = undefined
+    }
     cancelTimer()
+    rejectedQuestion = undefined
     if (
       options.allowContinuation?.() &&
       !segments.length &&
@@ -105,10 +161,11 @@ export function createSilenceTrigger(
     )
       continuationCandidate = true
     if (!isFinal) {
-      interimPending = true
+      interim = { text: current, start }
+      schedule()
       return
     }
-    interimPending = false
+    interim = undefined
     if (!segments.length && continuationCandidate && lastSubmitted && !lastSubmitted.retried) {
       const previous = lastSubmitted
       const sameSegment =
@@ -145,7 +202,7 @@ export function createSilenceTrigger(
     onUtteranceEnd: () => {
       if (!timer) schedule()
     },
-    hasPending: () => Boolean(text()) || interimPending,
-    hasInterim: () => interimPending,
+    hasPending: () => Boolean(text() || rejectedQuestion || interim),
+    hasInterim: () => Boolean(interim),
   }
 }

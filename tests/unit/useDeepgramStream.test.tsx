@@ -68,6 +68,63 @@ describe('Deepgram transcript hook', () => {
     expect(auto).toHaveBeenCalledExactlyOnceWith('How does caching work?', { manual: true })
   })
 
+  it('uses stalled interim speech after a bounded wait and suppresses a matching late final', async () => {
+    const auto = vi.fn()
+    const notice = vi.fn()
+    const { result } = renderHook(() => useDeepgramStream(auto, notice, 'system'))
+    await act(async () => result.current.start())
+    const id = startTranscription.mock.calls[0][0]
+    act(() => {
+      useCopilotStore.getState().setAutoAnswer(true)
+      listener({ sessionId: id, type: 'status', status: 'connected' })
+      listener({ sessionId: id, type: 'transcript', text: 'How does caching work', isFinal: false, segmentStart: 1 })
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(4199))
+    expect(auto).not.toHaveBeenCalled()
+    await act(async () => vi.advanceTimersByTimeAsync(1))
+    expect(auto).toHaveBeenCalledExactlyOnceWith('How does caching work', { provisional: true })
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining('unfinished transcript'))
+    act(() =>
+      listener({ sessionId: id, type: 'transcript', text: 'How does caching work?', isFinal: true, segmentStart: 1 }),
+    )
+    await act(async () => vi.advanceTimersByTimeAsync(5000))
+    expect(auto).toHaveBeenCalledOnce()
+  })
+
+  it('keeps combined audio manual and submits interim text if finalization returns no text', async () => {
+    const auto = vi.fn()
+    const notice = vi.fn()
+    const { result } = renderHook(() => useDeepgramStream(auto, notice, 'combined'))
+    await act(async () => result.current.start())
+    const id = startTranscription.mock.calls[0][0]
+    act(() => {
+      useCopilotStore.getState().setAutoAnswer(true)
+      listener({ sessionId: id, type: 'status', status: 'connected' })
+      listener({ sessionId: id, type: 'transcript', text: 'How does caching work', isFinal: false, segmentStart: 1 })
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(6000))
+    expect(auto).not.toHaveBeenCalled()
+    await act(async () => result.current.answerNow())
+    expect(finalizeTranscription).toHaveBeenCalledWith(id)
+    act(() => listener({ sessionId: id, type: 'finalize' }))
+    expect(auto).toHaveBeenCalledExactlyOnceWith('How does caching work', { manual: true, provisional: true })
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining('unfinished transcript'))
+  })
+
+  it('uses interim speech when manual finalization does not respond', async () => {
+    const auto = vi.fn()
+    const { result } = renderHook(() => useDeepgramStream(auto, vi.fn(), 'combined'))
+    await act(async () => result.current.start())
+    const id = startTranscription.mock.calls[0][0]
+    act(() => {
+      listener({ sessionId: id, type: 'status', status: 'connected' })
+      listener({ sessionId: id, type: 'transcript', text: 'Explain caching', isFinal: false, segmentStart: 1 })
+    })
+    await act(async () => result.current.answerNow())
+    await act(async () => vi.advanceTimersByTimeAsync(2000))
+    expect(auto).toHaveBeenCalledExactlyOnceWith('Explain caching', { manual: true, provisional: true })
+  })
+
   it('waits longer for a short finalized question', async () => {
     const auto = vi.fn()
     const { result } = renderHook(() => useDeepgramStream(auto, vi.fn()))
@@ -121,6 +178,44 @@ describe('Deepgram transcript hook', () => {
       await vi.advanceTimersByTimeAsync(2200)
     })
     expect(auto).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    'Walk me through how Spring Boot auto-configuration works.',
+    'Tell me about a time you handled a production outage.',
+    'And what about caching',
+    "In microservices, let's say a service is slow. How would you debug it",
+  ])('auto-submits the finalized interview prompt: %s', async (question) => {
+    const auto = vi.fn()
+    const { result } = renderHook(() => useDeepgramStream(auto, vi.fn()))
+    await act(async () => result.current.start())
+    const id = startTranscription.mock.calls[0][0]
+    act(() => {
+      useCopilotStore.getState().setAutoAnswer(true)
+      listener({ sessionId: id, type: 'status', status: 'connected' })
+      listener({ sessionId: id, type: 'transcript', text: question, isFinal: true })
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(3200))
+    expect(auto).toHaveBeenCalledExactlyOnceWith(question)
+  })
+
+  it('notifies about ignored speech and permits Answer Now to submit it', async () => {
+    const auto = vi.fn()
+    const notice = vi.fn()
+    const { result } = renderHook(() => useDeepgramStream(auto, notice))
+    await act(async () => result.current.start())
+    const id = startTranscription.mock.calls[0][0]
+    const phrase = 'The impact of distributed locks in high throughput concurrent systems'
+    act(() => {
+      useCopilotStore.getState().setAutoAnswer(true)
+      listener({ sessionId: id, type: 'status', status: 'connected' })
+      listener({ sessionId: id, type: 'transcript', text: phrase, isFinal: true })
+    })
+    await act(async () => vi.advanceTimersByTimeAsync(1200))
+    expect(auto).not.toHaveBeenCalled()
+    expect(notice).toHaveBeenCalledWith('Speech was not detected as a question. Select Answer Now to submit it.')
+    await act(async () => result.current.answerNow())
+    expect(auto).toHaveBeenCalledExactlyOnceWith(phrase, { manual: true })
   })
 
   it('ignores stale sessions and clears pending auto-answers on disconnect', async () => {

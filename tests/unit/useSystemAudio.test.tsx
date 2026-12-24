@@ -6,6 +6,7 @@ import { useCopilotStore } from '../../src/store/useCopilotStore'
 
 class FakeTrack {
   readyState = 'live'
+  enabled = true
   stop = vi.fn(() => {
     this.readyState = 'ended'
   })
@@ -86,7 +87,7 @@ describe('system audio hook', () => {
     delete window.copilotAPI
   })
 
-  it('stops video, sends audio in order, and restarts the recorder on reconnect', async () => {
+  it('disables video, sends audio in order, and restarts the recorder on reconnect', async () => {
     const startTranscription = vi.fn(async () => {})
     const sendAudio = vi.fn(async () => true)
     const stopTranscription = vi.fn(async () => {})
@@ -99,7 +100,8 @@ describe('system audio hook', () => {
       result.current.start('system')
     })
     await waitFor(() => expect(startTranscription).toHaveBeenCalledOnce())
-    expect(videoTrack.stop).toHaveBeenCalledOnce()
+    expect(videoTrack.enabled).toBe(false)
+    expect(videoTrack.stop).not.toHaveBeenCalled()
     rerender({ sttStatus: 'connected' })
     await waitFor(() => expect(FakeRecorder.instances).toHaveLength(1))
     expect(FakeRecorder.instances[0].start).toHaveBeenCalledWith(250)
@@ -121,6 +123,7 @@ describe('system audio hook', () => {
     })
     expect(stopTranscription).toHaveBeenCalledOnce()
     expect(audioTrack.stop).toHaveBeenCalledOnce()
+    expect(videoTrack.stop).toHaveBeenCalledOnce()
     expect(onNotice).not.toHaveBeenCalled()
   })
 
@@ -148,30 +151,6 @@ describe('system audio hook', () => {
     act(() => result.current.setPaused(false))
     expect(FakeRecorder.instances[0].resume).toHaveBeenCalledOnce()
     expect(stopTranscription).not.toHaveBeenCalled()
-  })
-
-  it('reports an audio track that ended when video was stopped', async () => {
-    videoTrack.stop.mockImplementation(() => {
-      audioTrack.readyState = 'ended'
-    })
-    const startTranscription = vi.fn(async () => {})
-    const onNotice = vi.fn()
-    const { result } = renderHook(() =>
-      useSystemAudio({
-        sttStatus: 'idle',
-        startTranscription,
-        sendAudio: vi.fn(async () => true),
-        stopTranscription: vi.fn(async () => {}),
-        onNotice,
-      }),
-    )
-    await act(async () => {
-      result.current.start('system')
-    })
-    await waitFor(() =>
-      expect(onNotice).toHaveBeenCalledWith('Unable to start system audio: System audio was not available.'),
-    )
-    expect(startTranscription).not.toHaveBeenCalled()
   })
 
   it('releases audio when the transcription session stops unexpectedly', async () => {
@@ -229,6 +208,53 @@ describe('system audio hook', () => {
     expect(audioTrack.stop).toHaveBeenCalledOnce()
     expect(stopTranscription).toHaveBeenCalledOnce()
   })
+
+  it.each(['microphone', 'combined'] as const)(
+    'uses the explicitly selected headset for %s without opening the microphone when listing devices',
+    async (source) => {
+      const micTrack = new FakeTrack()
+      const mixedTrack = new FakeTrack()
+      const enumerateDevices = vi.fn(async () => [
+        { kind: 'audioinput', deviceId: 'default', label: 'Default' },
+        { kind: 'audioinput', deviceId: 'headset', label: 'Bluetooth headset' },
+        { kind: 'audiooutput', deviceId: 'speaker', label: 'Speakers' },
+      ])
+      Object.defineProperty(navigator.mediaDevices, 'enumerateDevices', { value: enumerateDevices, configurable: true })
+      vi.mocked(navigator.mediaDevices.getUserMedia).mockResolvedValue(
+        new FakeMediaStream([micTrack]) as unknown as MediaStream,
+      )
+      class FakeAudioContext {
+        state = 'running'
+        close = vi.fn(async () => {})
+        createMediaStreamDestination() {
+          return { stream: new FakeMediaStream([mixedTrack]) }
+        }
+        createMediaStreamSource() {
+          return { connect: vi.fn() }
+        }
+      }
+      vi.stubGlobal('AudioContext', FakeAudioContext)
+      const { result } = renderHook(() =>
+        useSystemAudio({
+          sttStatus: 'idle',
+          startTranscription: vi.fn(async () => {}),
+          sendAudio: vi.fn(async () => true),
+          stopTranscription: vi.fn(async () => {}),
+          onNotice: vi.fn(),
+        }),
+      )
+      await act(async () => result.current.refreshMicrophones())
+      expect(navigator.mediaDevices.getUserMedia).not.toHaveBeenCalled()
+      expect(result.current.microphones.map((item) => item.deviceId)).toEqual(['headset'])
+      act(() => result.current.setMicrophoneId('headset'))
+      await act(async () => result.current.start(source))
+      expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledWith({
+        audio: { deviceId: { exact: 'headset' } },
+        video: false,
+      })
+      await act(async () => result.current.stop())
+    },
+  )
 
   it('mixes explicitly selected system audio and microphone and releases both', async () => {
     const micTrack = new FakeTrack()
@@ -296,4 +322,34 @@ describe('system audio hook', () => {
     )
     expect(startTranscription).not.toHaveBeenCalled()
   })
+
+  it.each(['microphone', 'combined'] as const)(
+    'reports an unavailable selected microphone and cleans up %s capture',
+    async (source) => {
+      vi.mocked(navigator.mediaDevices.getUserMedia).mockRejectedValueOnce(
+        new DOMException('Device unavailable', 'NotFoundError'),
+      )
+      const startTranscription = vi.fn(async () => {})
+      const onNotice = vi.fn()
+      const { result } = renderHook(() =>
+        useSystemAudio({
+          sttStatus: 'idle',
+          startTranscription,
+          sendAudio: vi.fn(async () => true),
+          stopTranscription: vi.fn(async () => {}),
+          onNotice,
+        }),
+      )
+      act(() => result.current.setMicrophoneId('disconnected-headset'))
+      await act(async () => result.current.start(source))
+      expect(onNotice).toHaveBeenCalledWith(
+        'The selected microphone is unavailable. Reconnect it, refresh microphones, and select it again.',
+      )
+      expect(startTranscription).not.toHaveBeenCalled()
+      if (source === 'combined') {
+        expect(audioTrack.stop).toHaveBeenCalledOnce()
+        expect(videoTrack.stop).toHaveBeenCalledOnce()
+      }
+    },
+  )
 })

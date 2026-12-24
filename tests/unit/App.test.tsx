@@ -19,6 +19,10 @@ vi.mock('../../src/hooks/useSystemAudio', () => ({
   useSystemAudio: (options: { startTranscription(): Promise<void> }) => ({
     active: audioMocks.active,
     pending: false,
+    microphones: [],
+    microphoneId: '',
+    setMicrophoneId: vi.fn(),
+    refreshMicrophones: vi.fn(async () => {}),
     setPaused: vi.fn(),
     start: (source: string) => {
       audioMocks.start(source)
@@ -323,6 +327,35 @@ describe('overlay workspace', () => {
     expect(screen.queryByRole('button', { name: 'Continue answer' })).toBeNull()
   })
 
+  it('allows continuing when a truncated answer contains only the short section', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask question' }))
+    fireEvent.change(screen.getByLabelText('Quick question'), { target: { value: 'Explain caching' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await waitFor(() => expect(startTextStream).toHaveBeenCalledOnce())
+    const first = startTextStream.mock.calls[0][0] as { requestId: string }
+    act(() => {
+      chunk({ requestId: first.requestId, text: '[[SHORT_ANSWER]]Partial explanation', ttftMs: 1 })
+      chunk({ requestId: first.requestId, text: '', ttftMs: null, outputLimited: true })
+      done({ requestId: first.requestId, status: 'completed' })
+    })
+    expect(screen.getByText('Partial explanation')).toBeTruthy()
+    expect(screen.getByText('No detailed section was returned.')).toBeTruthy()
+    expect(screen.getByText('Answer may be incomplete. Continue to request the remaining text.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Continue answer' }))
+    await waitFor(() => expect(startTextStream).toHaveBeenCalledTimes(2))
+    expect(startTextStream.mock.calls[1][0]).toMatchObject({
+      question: 'Explain caching',
+      continuation: '[[SHORT_ANSWER]]Partial explanation',
+    })
+    const second = startTextStream.mock.calls[1][0] as { requestId: string }
+    act(() => {
+      chunk({ requestId: second.requestId, text: '[[DETAILED_ANSWER]]Remaining explanation', ttftMs: 1 })
+      done({ requestId: second.requestId, status: 'completed' })
+    })
+    expect(screen.getByText('Remaining explanation')).toBeTruthy()
+  })
+
   it('resends a truncated screenshot only after clicking Continue answer', async () => {
     render(<App />)
     act(() => hotkey({ action: 'screenshot' }))
@@ -387,6 +420,68 @@ describe('overlay workspace', () => {
     expect(screen.queryByText('Previous answers were shortened.')).toBeNull()
   })
 
+  it('dismisses context notifications after three seconds and restarts the timer for repeated notices', async () => {
+    render(<App />)
+    act(() => hotkey({ action: 'screenshot' }))
+    await waitFor(() => expect(analyzeScreenshot).toHaveBeenCalledOnce())
+    const request = analyzeScreenshot.mock.calls[0][0] as { requestId: string }
+    const message = 'Profile and previous answers were shortened; some details may be missing.'
+    vi.useFakeTimers()
+    act(() => chunk({ requestId: request.requestId, text: '', ttftMs: null, notice: message }))
+    await act(async () => vi.advanceTimersByTimeAsync(2999))
+    expect(screen.getAllByText(message).length).toBeGreaterThan(0)
+    act(() => chunk({ requestId: request.requestId, text: '', ttftMs: null, notice: message }))
+    await act(async () => vi.advanceTimersByTimeAsync(2999))
+    expect(screen.getAllByText(message).length).toBeGreaterThan(0)
+    await act(async () => vi.advanceTimersByTimeAsync(1))
+    expect(screen.queryByText(message)).toBeNull()
+  })
+
+  it('expires context and error notices independently without clearing the failed status', async () => {
+    render(<App />)
+    act(() => hotkey({ action: 'screenshot' }))
+    await waitFor(() => expect(analyzeScreenshot).toHaveBeenCalledOnce())
+    const request = analyzeScreenshot.mock.calls[0][0] as { requestId: string }
+    vi.useFakeTimers()
+    act(() => chunk({ requestId: request.requestId, text: '', ttftMs: null, notice: 'Context shortened.' }))
+    await act(async () => vi.advanceTimersByTimeAsync(1500))
+    act(() => done({ requestId: request.requestId, status: 'error', error: 'Provider unavailable.' }))
+    expect(screen.getAllByText('Provider unavailable.').length).toBeGreaterThan(0)
+    await act(async () => vi.advanceTimersByTimeAsync(1500))
+    expect(screen.queryByText('Context shortened.')).toBeNull()
+    expect(screen.getAllByText('Provider unavailable.').length).toBeGreaterThan(0)
+    await act(async () => vi.advanceTimersByTimeAsync(1500))
+    expect(screen.queryByText('Provider unavailable.')).toBeNull()
+    expect(screen.getByText('FAILED')).toBeTruthy()
+  })
+
+  it('offers a retry for an unanswered text request with its original question and mode', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask question' }))
+    fireEvent.change(screen.getByLabelText('Quick question'), { target: { value: 'Explain caching' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await waitFor(() => expect(startTextStream).toHaveBeenCalledOnce())
+    const first = startTextStream.mock.calls[0][0] as {
+      requestId: string
+      question: string
+      mode: string
+      tier: string
+    }
+    act(() =>
+      done({
+        requestId: first.requestId,
+        status: 'error',
+        error: 'No AI provider returned text within 8 seconds. Please retry.',
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Retry question' }))
+    await waitFor(() => expect(startTextStream).toHaveBeenCalledTimes(2))
+    expect(startTextStream.mock.calls[1][0]).toEqual(
+      expect.objectContaining({ question: first.question, mode: first.mode, tier: first.tier }),
+    )
+    expect(screen.queryByRole('button', { name: 'Retry question' })).toBeNull()
+  })
+
   it('correlates the fallback badge with the answer and restores it from history', async () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Ask question' }))
@@ -437,6 +532,23 @@ describe('overlay workspace', () => {
     expect(screen.queryByText('Trying Gemini fallback')).toBeNull()
     expect(screen.getByText('Gemini fallback')).toBeTruthy()
     expect(useCopilotStore.getState().answerHistory[0].fallback).toBe('gemini-fallback')
+  })
+
+  it('keeps the Groq credential warning visible with the Gemini answer', async () => {
+    render(<App />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask question' }))
+    fireEvent.change(screen.getByLabelText('Quick question'), { target: { value: 'Explain caching' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }))
+    await waitFor(() => expect(startTextStream).toHaveBeenCalledOnce())
+    const request = startTextStream.mock.calls[0][0] as { requestId: string }
+    const notice = 'Groq API key is missing or was rejected. Check or update it in Settings; using Gemini.'
+    act(() => {
+      chunk({ requestId: request.requestId, text: '', ttftMs: null, fallback: 'gemini-fallback', notice })
+      chunk({ requestId: request.requestId, text: 'Gemini answer', ttftMs: 1 })
+      done({ requestId: request.requestId, status: 'completed' })
+    })
+    expect(screen.getAllByText(notice).length).toBeGreaterThan(0)
+    expect(screen.getByText('Gemini answer')).toBeTruthy()
   })
 
   it('reports a cancellation failure after clearing the displayed answer', async () => {
@@ -631,6 +743,9 @@ describe('overlay workspace', () => {
     }
     expect(screen.getByText('New question detected: Explain topic one? (5 queued)')).toBeTruthy()
     expect(screen.getAllByText('Speech question not queued (limit 5): Explain topic six?').length).toBeGreaterThan(0)
+    await act(async () => vi.advanceTimersByTimeAsync(3000))
+    expect(screen.queryByText('Speech question not queued (limit 5): Explain topic six?')).toBeNull()
+    expect(screen.getByText('New question detected: Explain topic one? (5 queued)')).toBeTruthy()
     act(() => {
       chunk({ requestId: screenshot.requestId, text: 'Screenshot answer', ttftMs: 1 })
       done({ requestId: screenshot.requestId, status: 'completed' })
@@ -651,9 +766,6 @@ describe('overlay workspace', () => {
       await Promise.resolve()
     })
     expect(startTextStream).toHaveBeenCalledTimes(5)
-    expect(screen.getAllByText('Speech question not queued (limit 5): Explain topic six?').length).toBeGreaterThan(0)
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss queue warning' }))
-    expect(screen.queryByText('Speech question not queued (limit 5): Explain topic six?')).toBeNull()
   })
 
   it('retains a queued question when its request cannot be initialized', async () => {
@@ -805,7 +917,7 @@ describe('overlay workspace', () => {
     expect((await screen.findByRole('status')).textContent).toContain('Groq API key is required.')
   })
 
-  it('keeps the previous answer when a replacement request fails', async () => {
+  it('preserves a partial replacement when the request fails and retains the previous answer in history', async () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Ask question' }))
     fireEvent.change(screen.getByLabelText('Quick question'), { target: { value: 'First question' } })
@@ -826,8 +938,14 @@ describe('overlay workspace', () => {
       chunk({ requestId: second.requestId, text: 'Partial replacement', ttftMs: 2 })
       done({ requestId: second.requestId, status: 'error', error: 'failed' })
     })
+    expect(screen.getByText('Partial replacement')).toBeTruthy()
+    expect(useCopilotStore.getState().answerHistory.at(-1)).toMatchObject({
+      answer: 'Partial replacement',
+      interrupted: true,
+      outputLimited: true,
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Prev' }))
     expect(screen.getByText('Previous answer')).toBeTruthy()
-    expect(screen.queryByText('Partial replacement')).toBeNull()
   })
 
   it('navigates completed answer history and restores a saved short answer', async () => {
@@ -865,7 +983,7 @@ describe('overlay workspace', () => {
     expect(screen.getByText('Second answer')).toBeTruthy()
   })
 
-  it('restores the last completed answer when a replacement is superseded and fails', async () => {
+  it('preserves the latest partial answer when a replacement is superseded and fails', async () => {
     render(<App />)
     fireEvent.click(screen.getByRole('button', { name: 'Ask question' }))
     fireEvent.change(screen.getByLabelText('Quick question'), { target: { value: 'Explain caching' } })
@@ -888,9 +1006,11 @@ describe('overlay workspace', () => {
       chunk({ requestId: third.requestId, text: 'Another partial', ttftMs: 1 })
       done({ requestId: third.requestId, status: 'error', error: 'Request failed' })
     })
-    expect(screen.getByText('Completed answer')).toBeTruthy()
+    expect(screen.getByText('Another partial')).toBeTruthy()
     expect(screen.queryByText('Partial replacement')).toBeNull()
-    expect(useCopilotStore.getState().answerHistory).toHaveLength(1)
+    expect(useCopilotStore.getState().answerHistory).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: 'Prev' }))
+    expect(screen.getByText('Completed answer')).toBeTruthy()
   })
 
   it('automatically answers a follow-up after an auto-locked answer', async () => {

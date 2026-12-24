@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import Groq from 'groq-sdk'
 
 const mocks = vi.hoisted(() => {
   class MockApiError extends Error {
@@ -19,7 +20,13 @@ vi.mock('@google/genai', () => ({
   },
 }))
 
-import { streamGemini, type GeminiChunk, type GeminiRequest } from '../../electron/services/geminiVisionService'
+import {
+  GeminiModelTimeoutError,
+  streamGemini,
+  type GeminiChunk,
+  type GeminiRequest,
+} from '../../electron/services/geminiVisionService'
+import { GeminiFallbackCircuit, GroqSmartCooldown, routeStream } from '../../electron/services/llmRouter'
 
 const request = (): GeminiRequest => ({
   apiKey: 'key',
@@ -97,6 +104,35 @@ describe('Gemini streaming', () => {
     }
   })
 
+  it('allows 13 seconds for first text in fast-fail fallback mode', async () => {
+    vi.useFakeTimers()
+    mocks.generate.mockResolvedValue(
+      (async function* () {
+        await new Promise((resolve) => setTimeout(resolve, 13_000))
+        yield { text: 'answer' }
+      })(),
+    )
+    const result = collect(streamGemini({ ...request(), imageDataUrl: undefined, fastFailOverload: true }))
+    await vi.advanceTimersByTimeAsync(13_000)
+    await expect(result).resolves.toEqual(['answer'])
+    expect(mocks.generate).toHaveBeenCalledOnce()
+  })
+
+  it('does not retry another Gemini model after a fast-fail timeout', async () => {
+    vi.useFakeTimers()
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      mocks.generate.mockImplementation(() => new Promise(() => {}))
+      const result = collect(streamGemini({ ...request(), imageDataUrl: undefined, fastFailOverload: true }))
+      const assertion = expect(result).rejects.toThrow('Gemini model timed out before producing text.')
+      await vi.advanceTimersByTimeAsync(15_000)
+      await assertion
+      expect(mocks.generate).toHaveBeenCalledOnce()
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
   it('tries the text fallback when the first model stalls before producing text', async () => {
     vi.useFakeTimers()
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -117,6 +153,99 @@ describe('Gemini streaming', () => {
       await vi.advanceTimersByTimeAsync(12_000)
       await assertion
       expect(firstSignal?.aborted).toBe(true)
+      expect(mocks.generate).toHaveBeenCalledTimes(2)
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
+  it.each(['overload', 'timeout'] as const)(
+    'recovers a rate-limited Groq continuation through the next Gemini model after %s',
+    async (failure) => {
+      vi.useFakeTimers()
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+      let firstSignal: AbortSignal | undefined
+      try {
+        mocks.generate.mockImplementationOnce(({ config }: { config: { abortSignal: AbortSignal } }) => {
+          firstSignal = config.abortSignal
+          return failure === 'overload' ? Promise.reject(new mocks.MockApiError(503)) : new Promise(() => {})
+        })
+        mocks.generate.mockResolvedValueOnce(
+          (async function* () {
+            yield { text: 'continued answer' }
+          })(),
+        )
+        const output = vi.fn()
+        const result = routeStream(
+          {
+            groqKey: 'fake',
+            geminiKey: 'fake',
+            geminiModel: 'test-primary',
+            geminiFallbackModel: 'test-secondary',
+            system: 'continue the previous answer',
+            context: 'previous partial answer',
+            question: 'explain caching',
+            tier: 'fast',
+            ultraFast: true,
+            liveQuestion: true,
+            signal: new AbortController().signal,
+          },
+          output,
+          {
+            groq: async function* () {
+              throw new Groq.APIError(429, {}, 'limited', new Headers())
+            },
+            gemini: streamGemini,
+          },
+          new GeminiFallbackCircuit(),
+          new GroqSmartCooldown(),
+        )
+        await vi.advanceTimersByTimeAsync(failure === 'timeout' ? 3000 : 0)
+        await result
+        expect(firstSignal?.aborted).toBe(true)
+        expect(mocks.generate.mock.calls.map(([value]) => value.model)).toEqual(['test-primary', 'test-secondary'])
+        expect(mocks.generate.mock.calls[1][0].contents).toContain('previous partial answer')
+        expect(output).toHaveBeenCalledWith('continued answer', expect.any(Number))
+      } finally {
+        warning.mockRestore()
+        log.mockRestore()
+      }
+    },
+  )
+
+  it('classifies a final first-text timeout after both text models stall', async () => {
+    vi.useFakeTimers()
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      mocks.generate.mockImplementation(() => new Promise(() => {}))
+      const result = collect(streamGemini({ ...request(), imageDataUrl: undefined }))
+      const assertion = expect(result).rejects.toBeInstanceOf(GeminiModelTimeoutError)
+      await vi.advanceTimersByTimeAsync(27_000)
+      await assertion
+      expect(mocks.generate).toHaveBeenCalledTimes(2)
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
+  it('cancels the second text model without starting another attempt', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const controller = new AbortController()
+    let secondSignal: AbortSignal | undefined
+    try {
+      mocks.generate
+        .mockRejectedValueOnce(new mocks.MockApiError(503))
+        .mockImplementationOnce(({ config }: { config: { abortSignal: AbortSignal } }) => {
+          secondSignal = config.abortSignal
+          return new Promise(() => {})
+        })
+      const result = collect(streamGemini({ ...request(), imageDataUrl: undefined, signal: controller.signal }))
+      const assertion = expect(result).rejects.toMatchObject({ name: 'AbortError' })
+      await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(2))
+      controller.abort()
+      await assertion
+      expect(secondSignal?.aborted).toBe(true)
       expect(mocks.generate).toHaveBeenCalledTimes(2)
     } finally {
       warning.mockRestore()

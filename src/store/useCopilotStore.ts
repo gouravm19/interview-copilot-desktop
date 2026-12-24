@@ -69,6 +69,7 @@ const initialPreferences = loadPreferences()
 interface Segment {
   text: string
   at: number
+  segmentStart?: number
 }
 export interface AnswerHistoryEntry {
   id: string
@@ -105,7 +106,7 @@ interface CopilotState {
     id: string,
     value: Partial<Pick<AnswerHistoryEntry, 'answer' | 'shortAnswer' | 'example' | 'outputLimited'>>,
   ): void
-  appendTranscript(text: string, isFinal: boolean, at: number, includeContext?: boolean): void
+  appendTranscript(text: string, isFinal: boolean, at: number, includeContext?: boolean, segmentStart?: number): void
   expireTranscript(now: number): void
   clearInterim(): void
   clearTranscript(): void
@@ -154,12 +155,18 @@ export const useCopilotStore = create<CopilotState>((set, get) => {
       set((state) => ({
         answerHistory: state.answerHistory.map((entry) => (entry.id === id ? { ...entry, ...value } : entry)),
       })),
-    appendTranscript: (text, isFinal, at, includeContext = false) =>
+    appendTranscript: (text, isFinal, at, includeContext = false, segmentStart) =>
       set((state) => ({
         segments: isFinal
           ? [...state.segments.filter((segment) => segment.at > at - 60_000), { text, at }]
           : state.segments,
-        interim: isFinal ? null : { text, at },
+        interim: isFinal
+          ? state.interim?.segmentStart !== undefined &&
+            segmentStart !== undefined &&
+            state.interim.segmentStart !== segmentStart
+            ? state.interim
+            : null
+          : { text, at, ...(segmentStart === undefined ? {} : { segmentStart }) },
         contextSegments:
           isFinal && includeContext
             ? [...state.contextSegments.filter((segment) => segment.at > at - 180_000), { text, at }]

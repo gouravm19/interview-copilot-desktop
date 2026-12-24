@@ -9,6 +9,7 @@ export interface GeminiRequest {
   model?: string
   fallbackModel?: string
   fastFailOverload?: boolean
+  firstTextTimeoutMs?: number
   maxOutputTokens?: number
   onOutputLimit?: () => void
   onModelAttempt?: (event: GeminiModelAttempt) => void
@@ -25,7 +26,7 @@ export interface GeminiModelAttempt {
   reason?: string
 }
 
-class FirstTextTimeout extends Error {}
+export class GeminiModelTimeoutError extends Error {}
 
 export type GeminiChunk = string | { replacement: string }
 
@@ -113,7 +114,7 @@ export async function* streamGemini(request: GeminiRequest): AsyncGenerator<Gemi
         elapsedMs: Date.now() - started,
         status,
         errorCode:
-          error instanceof FirstTextTimeout
+          error instanceof GeminiModelTimeoutError
             ? 'TIMEOUT'
             : error instanceof ApiError
               ? `HTTP_${error.status}`
@@ -123,7 +124,7 @@ export async function* streamGemini(request: GeminiRequest): AsyncGenerator<Gemi
         reason:
           status !== undefined
             ? `HTTP ${status}`
-            : error instanceof FirstTextTimeout
+            : error instanceof GeminiModelTimeoutError
               ? 'Model request timed out'
               : error instanceof Error && error.name === 'AbortError'
                 ? 'Request cancelled'
@@ -167,8 +168,8 @@ export async function* streamGemini(request: GeminiRequest): AsyncGenerator<Gemi
         iterator.next(),
         request.signal,
         controller,
-        index === 0 ? 12000 : 15000,
-        new FirstTextTimeout('Gemini model timed out before producing text.'),
+        index === 0 ? (request.firstTextTimeoutMs ?? (request.fastFailOverload ? 15_000 : 12_000)) : 15_000,
+        new GeminiModelTimeoutError('Gemini model timed out before producing text.'),
       )
       if (first.done) throw new Error('Gemini returned no text.')
       emitted = true
@@ -204,7 +205,7 @@ export async function* streamGemini(request: GeminiRequest): AsyncGenerator<Gemi
               request.signal,
               controller,
               30_000,
-              new FirstTextTimeout('Gemini screenshot retry did not finish within 30 seconds.'),
+              new GeminiModelTimeoutError('Gemini screenshot retry did not finish within 30 seconds.'),
             )
             if (request.signal.aborted) throw new DOMException('Request cancelled.', 'AbortError')
             const text = response.text
@@ -242,19 +243,23 @@ export async function* streamGemini(request: GeminiRequest): AsyncGenerator<Gemi
         model: models[index],
         elapsedMs: Date.now() - started,
         status,
-        errorCode: error instanceof FirstTextTimeout ? 'TIMEOUT' : status,
+        errorCode: error instanceof GeminiModelTimeoutError ? 'TIMEOUT' : status,
         message:
-          error instanceof FirstTextTimeout ? error.message : status ? `HTTP ${status}` : 'Provider request failed.',
+          error instanceof GeminiModelTimeoutError ? error.message : status ? `HTTP ${status}` : 'Provider request failed.',
       })
-      if (request.fastFailOverload && status !== undefined && (status === 429 || (status >= 500 && status <= 599)))
+      if (
+        request.fastFailOverload &&
+        (error instanceof GeminiModelTimeoutError ||
+          (status !== undefined && (status === 429 || (status >= 500 && status <= 599))))
+      )
         throw error
       if (
         index < models.length - 1 &&
-        (error instanceof FirstTextTimeout ||
+        (error instanceof GeminiModelTimeoutError ||
           (status !== undefined && (status === 404 || status === 429 || status >= 500)))
       ) {
         switchReason =
-          error instanceof FirstTextTimeout ? 'Previous Gemini model timed out' : `Previous Gemini model HTTP ${status}`
+          error instanceof GeminiModelTimeoutError ? 'Previous Gemini model timed out' : `Previous Gemini model HTTP ${status}`
         continue
       }
       if (!request.imageDataUrl && status === 503 && !retriedOverload) {
@@ -267,8 +272,10 @@ export async function* streamGemini(request: GeminiRequest): AsyncGenerator<Gemi
       if (status === 400) throw new Error('Gemini rejected the request (HTTP 400). Check model settings.')
       if (status === 401 || status === 403)
         throw new Error(`Gemini access denied (HTTP ${status}). Check your API key and model access.`)
-      if (error instanceof FirstTextTimeout)
-        throw new Error('Gemini models timed out before returning text. Wait and retry, or use Fast or Smart for text.')
+      if (error instanceof GeminiModelTimeoutError)
+        throw new GeminiModelTimeoutError(
+          'Gemini models timed out before returning text. Wait and retry, or use Fast or Smart for text.',
+        )
       throw error
     } finally {
       controller.abort()

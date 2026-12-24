@@ -14,6 +14,8 @@ export type AudioSource = 'system' | 'microphone' | 'combined'
 export function useSystemAudio(options: AudioOptions) {
   const [active, setActive] = useState(false)
   const [pending, setPending] = useState(false)
+  const [microphones, setMicrophones] = useState<MediaDeviceInfo[]>([])
+  const [microphoneId, setMicrophoneId] = useState('')
   const media = useRef<MediaStream | null>(null)
   const inputStreams = useRef<MediaStream[]>([])
   const mixer = useRef<AudioContext | null>(null)
@@ -167,6 +169,21 @@ export function useSystemAudio(options: AudioOptions) {
     }
   }, [])
 
+  const refreshMicrophones = useCallback(async () => {
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      optionsRef.current.onNotice('Microphone device listing is not available on this system.')
+      return
+    }
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      if (mounted.current)
+        setMicrophones(devices.filter((device) => device.kind === 'audioinput' && device.deviceId !== 'default'))
+    } catch (error) {
+      console.error('Unable to list microphones.', error)
+      optionsRef.current.onNotice('Unable to list microphones. Check Windows microphone permissions and try again.')
+    }
+  }, [])
+
   const start = useCallback(
     (source: AudioSource) => {
       if (!window.copilotAPI || !navigator.mediaDevices) {
@@ -185,12 +202,21 @@ export function useSystemAudio(options: AudioOptions) {
       starting.current = true
       setPending(true)
       const audio: MediaTrackConstraints & { restrictOwnAudio: boolean } = { restrictOwnAudio: true }
+      const micConstraints: MediaStreamConstraints = {
+        audio: microphoneId ? { deviceId: { exact: microphoneId } } : true,
+        video: false,
+      }
+      let microphoneFailed = false
+      const captureMicrophone = () =>
+        navigator.mediaDevices.getUserMedia(micConstraints).catch((error: unknown) => {
+          microphoneFailed = true
+          throw error
+        })
       const capture =
         source === 'microphone'
-          ? navigator.mediaDevices.getUserMedia({ audio: true, video: false })
+          ? captureMicrophone()
           : navigator.mediaDevices.getDisplayMedia({ video: true, audio })
-      const microphone =
-        source === 'combined' ? navigator.mediaDevices.getUserMedia({ audio: true, video: false }) : undefined
+      const microphone = source === 'combined' ? captureMicrophone() : undefined
       let failed = false
       const trackInput = (stream: MediaStream) => {
         if (failed || !mounted.current) stream.getTracks().forEach((track) => track.stop())
@@ -220,7 +246,7 @@ export function useSystemAudio(options: AudioOptions) {
             stream.getTracks().forEach((track) => track.stop())
             return
           }
-          streams.forEach((input) => input.getVideoTracks().forEach((track) => track.stop()))
+          streams.forEach((input) => input.getVideoTracks().forEach((track) => (track.enabled = false)))
           if (!stream.getAudioTracks().some((track) => track.readyState === 'live')) {
             stream.getTracks().forEach((track) => track.stop())
             throw new Error(
@@ -235,6 +261,10 @@ export function useSystemAudio(options: AudioOptions) {
               track.addEventListener(
                 'ended',
                 () => {
+                  if (stopping.current) return
+                  optionsRef.current.onNotice(
+                    'Audio input stopped. Check your Windows audio devices and restart capture.',
+                  )
                   void stop().catch((error: unknown) =>
                     optionsRef.current.onNotice(error instanceof Error ? error.message : 'Unable to stop audio.'),
                   )
@@ -259,6 +289,15 @@ export function useSystemAudio(options: AudioOptions) {
             optionsRef.current.onNotice(
               `Access to ${description} was denied. Check Windows privacy settings and try again.`,
             )
+          } else if (
+            error instanceof DOMException &&
+            (error.name === 'NotFoundError' || error.name === 'OverconstrainedError') &&
+            microphoneFailed &&
+            microphoneId
+          ) {
+            optionsRef.current.onNotice(
+              'The selected microphone is unavailable. Reconnect it, refresh microphones, and select it again.',
+            )
           } else {
             optionsRef.current.onNotice(
               error instanceof Error
@@ -273,8 +312,8 @@ export function useSystemAudio(options: AudioOptions) {
           if (mounted.current) setPending(false)
         })
     },
-    [active, pending, stop],
+    [active, microphoneId, pending, stop],
   )
 
-  return { active, pending, start, stop, setPaused }
+  return { active, pending, start, stop, setPaused, microphones, microphoneId, setMicrophoneId, refreshMicrophones }
 }

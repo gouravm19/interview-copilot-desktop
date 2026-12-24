@@ -1,5 +1,4 @@
 import Groq from 'groq-sdk'
-import { getHeader, type HeadersLike } from 'groq-sdk/core'
 import type { ChatCompletionCreateParamsStreaming } from 'groq-sdk/resources/chat/completions'
 
 export interface GroqRequest {
@@ -13,10 +12,19 @@ export interface GroqRequest {
   signal: AbortSignal
 }
 
+type HeadersLike = Pick<Headers, 'get'> | Record<string, string | string[] | undefined>
+
 export function rateLimitHeaders(headers?: HeadersLike): Record<string, string | undefined> {
   try {
     const read = (name: string) => {
-      const value = headers ? getHeader(headers, name) : undefined
+      let value: string | null | undefined
+      if (headers && 'get' in headers && typeof headers.get === 'function') {
+        value = headers.get(name)
+      } else if (headers) {
+        const entry = Object.entries(headers).find(([key]) => key.toLowerCase() === name)
+        const raw: unknown = entry?.[1]
+        value = Array.isArray(raw) ? raw[0] : typeof raw === 'string' ? raw : undefined
+      }
       return typeof value === 'string' && value.length <= 128 && !/[\r\n]/.test(value) ? value || undefined : undefined
     }
     return {

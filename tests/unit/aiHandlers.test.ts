@@ -379,7 +379,7 @@ describe('AI request lifecycle', () => {
     )
   })
 
-  it('prepares compact Smart recovery context and reports its 413 reason', async () => {
+  it('prepares compact Smart recovery context without displaying the rate-limit error', async () => {
     mocks.route.mockImplementation(async (options, emit) => {
       options.onRecovery('groq-fast-recovery', 'Groq Smart HTTP 413', true)
       emit('Answer', 1)
@@ -431,9 +431,62 @@ describe('AI request lifecycle', () => {
       expect.objectContaining({
         requestId,
         fallback: 'groq-fast-recovery',
-        notice: expect.stringContaining('Groq Smart HTTP 413'),
+        notice: 'Profile and previous answers were shortened; some details may be missing.',
       }),
     )
+    expect(JSON.stringify(send.mock.calls)).not.toContain('HTTP 413')
+  })
+
+  it('reports the recovery provider without a rate-limit notice when context is unchanged', async () => {
+    mocks.route.mockImplementation(async (options, emit) => {
+      options.onRecovery('gemini-fallback', 'Groq Fast HTTP 429 (rate_limit_exceeded)', false)
+      emit('Answer', 1)
+      return { ttftMs: 1, totalMs: 2 }
+    })
+
+    const { registerAiHandlers } = await import('../../electron/ipc/aiHandlers')
+    const send = vi.fn()
+    registerAiHandlers(() => ({ isDestroyed: () => false, webContents: { send } }) as unknown as BrowserWindow)
+    const start = mocks.handle.mock.calls.find(([channel]) => channel === 'ai:start-text-stream')?.[1]
+    const requestId = '11111111-1111-4111-8111-111111111111'
+    start({}, { requestId, mode: 'concise', question: 'Explain caching', ultraFast: true, tier: 'fast' })
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenCalledWith(
+        'ai:stream-chunk',
+        expect.objectContaining({ requestId, fallback: 'gemini-fallback' }),
+      ),
+    )
+    const recovery = send.mock.calls.find(
+      ([channel, chunk]) => channel === 'ai:stream-chunk' && chunk.fallback === 'gemini-fallback',
+    )?.[1]
+    expect(recovery).not.toHaveProperty('notice')
+    expect(JSON.stringify(send.mock.calls)).not.toContain('rate_limit_exceeded')
+  })
+
+  it('sends a request-correlated Groq credential warning without blocking the Gemini answer', async () => {
+    mocks.route.mockImplementation(async (options, emit) => {
+      options.onRecovery('gemini-fallback', 'Groq API key was rejected (HTTP 401)', false, 'groq-auth')
+      emit('Gemini answer', 1)
+      return { ttftMs: 1, totalMs: 2 }
+    })
+    const { registerAiHandlers } = await import('../../electron/ipc/aiHandlers')
+    const send = vi.fn()
+    registerAiHandlers(() => ({ isDestroyed: () => false, webContents: { send } }) as unknown as BrowserWindow)
+    const start = mocks.handle.mock.calls.find(([channel]) => channel === 'ai:start-text-stream')?.[1]
+    const requestId = '11111111-1111-4111-8111-111111111111'
+    start({}, { requestId, mode: 'concise', question: 'Explain caching', ultraFast: false })
+    await vi.waitFor(() =>
+      expect(send).toHaveBeenCalledWith('ai:stream-done', expect.objectContaining({ requestId, status: 'completed' })),
+    )
+    expect(send).toHaveBeenCalledWith(
+      'ai:stream-chunk',
+      expect.objectContaining({
+        requestId,
+        fallback: 'gemini-fallback',
+        notice: expect.stringContaining('Groq API key'),
+      }),
+    )
+    expect(send).toHaveBeenCalledWith('ai:stream-chunk', { requestId, text: 'Gemini answer', ttftMs: 1 })
   })
 
   it('compacts large prior context before a Groq request and does not retry the compacted request', async () => {

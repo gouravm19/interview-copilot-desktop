@@ -4,10 +4,15 @@ import { createSilenceTrigger, type QuestionTriggerMetadata } from './silenceTri
 import type { AudioSource } from './useSystemAudio'
 import type { TranscriptionLanguage } from '../types/ipc'
 
+function isFiller(text: string): boolean {
+  return /^(?:(?:okay|ok|great|thanks|thank you|sounds good|let'?s move on|can you hear me)[\s.,!?]*)+$/i.test(
+    text.trim(),
+  )
+}
+
 export function isAutoAnswerCandidate(text: string): boolean {
   const cleaned = text.trim().toLowerCase()
-  if (/^(?:okay|ok|great|thanks|thank you|sounds good|let'?s move on|can you hear me)[\s.,!?]*$/.test(cleaned))
-    return false
+  if (isFiller(cleaned)) return false
   const interrogative =
     /^(?:is|are|do|does|did)\b/i.test(cleaned) ||
     /\b(?:what|how|why|when|where|who|which|explain|describe|design|optimi[sz]e|compare|discuss|define|implement|can you|could you|would you|have you ever|tell me about|walk me through|difference between)\b/i.test(
@@ -81,6 +86,16 @@ export function useDeepgramStream(
           else onAutoRef.current(question)
           return true
         }
+        if (
+          !metadata?.manual &&
+          state.autoAnswer &&
+          !state.audioPaused &&
+          state.sttStatus === 'connected' &&
+          !duplicate &&
+          !isAutoAnswerCandidate(question) &&
+          !isFiller(question)
+        )
+          onNoticeRef.current('Speech was not detected as a question. Select Answer Now to submit it.')
         return false
       },
       {
@@ -97,6 +112,8 @@ export function useDeepgramStream(
         allowContinuation: () => audioSourceRef.current === 'system',
         onOverflow: () =>
           onNoticeRef.current('The current question is too long to send. Clear or shorten it manually.'),
+        onInterimUsed: () =>
+          onNoticeRef.current('Used unfinished transcript text; check the question for transcription errors.'),
       },
     )
   }
@@ -145,13 +162,19 @@ export function useDeepgramStream(
         if (manualPending.current) {
           clearTimeout(manualTimer.current)
           manualPending.current = false
-          if (!silence.current?.flush(true))
+          if (!silence.current?.flush(true, true))
             onNoticeRef.current('No finalized question is ready yet. Wait for the transcript or enter it manually.')
         }
         return
       }
       if (store.audioPaused) return
-      store.appendTranscript(event.text, event.isFinal, Date.now(), audioSourceRef.current === 'system')
+      store.appendTranscript(
+        event.text,
+        event.isFinal,
+        Date.now(),
+        audioSourceRef.current === 'system',
+        event.segmentStart,
+      )
       if (ending.current) return
       silence.current?.onTranscript(event.text, event.isFinal, event.segmentStart)
       if (manualPending.current) silence.current?.cancelTimer()
@@ -225,14 +248,16 @@ export function useDeepgramStream(
       if (!manualPending.current) return true
       manualTimer.current = setTimeout(() => {
         manualPending.current = false
-        if (!trigger.flush(true))
+        if (!trigger.flush(true, true))
           onNoticeRef.current(
             'Still waiting for the final transcript. Try Answer Now again or enter the question manually.',
           )
       }, 2000)
     } catch (error) {
       manualPending.current = false
-      onNoticeRef.current(error instanceof Error ? error.message : 'Unable to finalize transcription.')
+      if (trigger.flush(true, true))
+        onNoticeRef.current('Finalization failed; used unfinished transcript text. Check the question for accuracy.')
+      else onNoticeRef.current(error instanceof Error ? error.message : 'Unable to finalize transcription.')
     }
     return true
   }, [])

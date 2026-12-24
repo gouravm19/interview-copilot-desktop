@@ -10,6 +10,10 @@ interface Props {
   audioPending: boolean
   audioSource: AudioSource
   onAudioSource(value: AudioSource): void
+  microphones: MediaDeviceInfo[]
+  microphoneId: string
+  onMicrophone(value: string): void
+  onRefreshMicrophones(): void
   onStartAudio(): void
   onStopAudio(): void
   onClearTranscript(): void
@@ -62,6 +66,37 @@ export function LiveTranscriptBar(props: Props) {
           {props.audioPending ? 'Starting…' : props.audioActive ? 'Stop audio' : 'Start audio'}
         </button>
       </div>
+      {props.audioSource !== 'system' && (
+        <div className="transcript-actions">
+          <label>
+            Microphone
+            <select
+              aria-label="Microphone device"
+              value={props.microphoneId}
+              disabled={props.audioActive || props.audioPending}
+              onChange={(event) => props.onMicrophone(event.target.value)}
+            >
+              <option value="">Windows default input</option>
+              {props.microphoneId && !props.microphones.some((device) => device.deviceId === props.microphoneId) && (
+                <option value={props.microphoneId}>Previously selected microphone (unavailable)</option>
+              )}
+              {props.microphones.map((device, index) => (
+                <option key={device.deviceId} value={device.deviceId}>
+                  {device.label || `Microphone ${index + 1}`}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            disabled={props.audioActive || props.audioPending}
+            onClick={props.onRefreshMicrophones}
+            title="If device names are hidden, allow microphone access, stop audio, and refresh."
+          >
+            Refresh microphones
+          </button>
+        </div>
+      )}
       <div className="transcript-box" aria-live="polite">
         {transcript || interim ? (
           <>
@@ -78,6 +113,10 @@ export function LiveTranscriptBar(props: Props) {
           </span>
         )}
       </div>
+      {props.audioSource === 'combined' && (
+        <p className="muted">Automatic answers are off for combined audio. Select Answer Now to submit speech.</p>
+      )}
+      {interim && <p className="muted">Waiting for final text; stalled speech may be answered using interim text.</p>}
       <div className="transcript-actions">
         <label>
           <input

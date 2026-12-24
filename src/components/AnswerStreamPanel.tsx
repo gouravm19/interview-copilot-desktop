@@ -107,6 +107,10 @@ export function AnswerStreamPanel(props: Props) {
               {props.answer}
             </ReactMarkdown>
           </div>
+        ) : props.outputLimited ? (
+          <div className="answer-placeholder">
+            <span>No detailed section was returned.</span>
+          </div>
         ) : (
           <div className="answer-placeholder">
             <Sparkles size={26} />
@@ -115,6 +119,19 @@ export function AnswerStreamPanel(props: Props) {
           </div>
         )}
       </div>
+      {props.outputLimited && (
+        <div className="notice" role="status">
+          <span>Answer may be incomplete. Continue to request the remaining text.</span>
+          <button
+            type="button"
+            onClick={props.onContinue}
+            disabled={!props.canContinue}
+            title="Makes another provider request; screenshot answers resend the image."
+          >
+            Continue answer
+          </button>
+        </div>
+      )}
       {props.answer && (!props.streaming || exceedsFourLines) && (
         <div className="rewrite-toolbar">
           <button className="rewrite-primary" onClick={props.onCondense} disabled={!props.canCondense}>
@@ -126,15 +143,6 @@ export function AnswerStreamPanel(props: Props) {
           <button onClick={props.onDeepen} disabled={!props.canDeepen}>
             📐 Deepen Trade-offs
           </button>
-          {props.outputLimited && (
-            <button
-              onClick={props.onContinue}
-              disabled={!props.canContinue}
-              title="Makes another provider request; screenshot answers resend the image."
-            >
-              Continue answer
-            </button>
-          )}
           <button onClick={props.onToggle} disabled={!props.hasShort}>
             {props.showShort ? 'Show Original' : 'Show Short'}
           </button>

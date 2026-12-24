@@ -11,7 +11,7 @@ describe('auto-answer silence detection', () => {
     trigger.onTranscript('Explain how caching works', true, 0)
     await vi.advanceTimersByTimeAsync(1500)
     trigger.onTranscript('and when', false, 1)
-    await vi.advanceTimersByTimeAsync(5000)
+    await vi.advanceTimersByTimeAsync(4999)
     expect(submit).not.toHaveBeenCalled()
     trigger.onTranscript('and when to use it?', true, 1)
     await vi.advanceTimersByTimeAsync(1999)
@@ -58,6 +58,49 @@ describe('auto-answer silence detection', () => {
     trigger.onTranscript('Explain caching', true)
     expect(trigger.flush(true)).toBe(true)
     expect(submit).toHaveBeenCalledExactlyOnceWith('Explain caching', { manual: true })
+  })
+
+  it('keeps earlier final segments when a delayed final corrects submitted interim speech', async () => {
+    vi.useFakeTimers()
+    const submit = vi.fn()
+    const trigger = createSilenceTrigger(submit, { getDelayMs: () => 1200 })
+    trigger.onTranscript('Explain the cache design', true, 0)
+    trigger.onTranscript('and how it scales', false, 1)
+    await vi.advanceTimersByTimeAsync(4200)
+    expect(submit).toHaveBeenCalledExactlyOnceWith('Explain the cache design and how it scales', { provisional: true })
+    trigger.onTranscript('and how it scales under load', true, 1)
+    await vi.advanceTimersByTimeAsync(1200)
+    expect(submit).toHaveBeenLastCalledWith('Explain the cache design and how it scales under load', {
+      continuationOf: 'Explain the cache design and how it scales',
+    })
+  })
+
+  it('keeps an ignored final question available for manual submission without auto-retrying it', async () => {
+    vi.useFakeTimers()
+    const submit = vi.fn((_question: string, metadata?: { manual?: boolean }) => Boolean(metadata?.manual))
+    const trigger = createSilenceTrigger(submit)
+    trigger.onTranscript('A longer statement about distributed caching strategies', true)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(submit).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(submit).toHaveBeenCalledTimes(1)
+    expect(trigger.hasPending()).toBe(true)
+    expect(trigger.flush(true)).toBe(true)
+    expect(submit).toHaveBeenLastCalledWith('A longer statement about distributed caching strategies', { manual: true })
+    expect(trigger.hasPending()).toBe(false)
+  })
+
+  it('replaces an ignored question with new speech instead of merging them', async () => {
+    vi.useFakeTimers()
+    const submit = vi.fn(() => false)
+    const trigger = createSilenceTrigger(submit)
+    trigger.onTranscript('First ignored phrase here', true)
+    await vi.advanceTimersByTimeAsync(2000)
+    trigger.onTranscript('New question is here', true)
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(submit).toHaveBeenLastCalledWith('New question is here')
+    trigger.clear()
+    expect(trigger.hasPending()).toBe(false)
   })
 
   it('does not submit cleared speech', async () => {

@@ -290,25 +290,28 @@ function beginStream(
                 : 'The answer may be incomplete. Continue answer makes another provider request and uses additional quota.',
             })
         },
-        onFastFallback: (reason: string) => {
+        onFastFallback: () => {
           if (active !== task) return
           send(window, 'ai:stream-chunk', {
             requestId: task.requestId,
             text: '',
             ttftMs: null,
             fallback: 'groq-fast',
-            notice: `${reason}; trying Groq Fast with shortened profile and prior-answer context. Some details may be missing.`,
+            notice: 'Profile and previous answers were shortened; some details may be missing.',
           })
         },
-        onRecovery: (kind: StreamChunk['fallback'], reason: string, compacted: boolean) => {
+        onRecovery: (kind: StreamChunk['fallback'], _reason: string, compacted: boolean, warning?: 'groq-auth') => {
           if (active !== task) return
-          const label = kind === 'groq-fast-recovery' ? 'Groq Fast recovery' : 'Gemini fallback'
           send(window, 'ai:stream-chunk', {
             requestId: task.requestId,
             text: '',
             ttftMs: null,
             fallback: kind,
-            notice: `${reason}; trying ${label}.${compacted ? ' Profile and previous answers were shortened; some details may be missing.' : ''}`,
+            ...(warning === 'groq-auth'
+              ? { notice: 'Groq API key is missing or was rejected. Check or update it in Settings; using Gemini.' }
+              : compacted
+                ? { notice: 'Profile and previous answers were shortened; some details may be missing.' }
+                : {}),
           })
         },
         signal: task.controller.signal,
